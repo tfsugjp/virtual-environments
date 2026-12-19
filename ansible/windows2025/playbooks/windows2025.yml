@@ -13,15 +13,14 @@
     - name: Verify WinRM connectivity
       ansible.windows.win_ping:
 
-    - name: Check Windows version
-      ansible.windows.win_shell: |
-        (Get-CimInstance Win32_OperatingSystem).Caption
-      register: win_version
-      changed_when: false
-
-    - name: Display Windows version
-      ansible.builtin.debug:
-        msg: "Building on {{ win_version.stdout | trim }}"
+    - name: Require Windows Server 2025 x64 before provisioning
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_product_type'] == 'server'
+          - ansible_facts['distribution_version'].split('.')[:3] == ['10', '0', '26100']
+          - ansible_facts['architecture2'] == 'x86_64'
+        fail_msg: "This playbook requires a Windows Server 2025 x64 member or standalone server."
+      tags: [always]
 
     - name: Create outputs directory locally
       ansible.builtin.file:

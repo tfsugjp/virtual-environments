@@ -242,6 +242,8 @@
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
   become: true
+  # The upstream Ubuntu 26.04 x64 template omits these installers.
+  when: ubuntu_release != '26.04' or (item | basename) not in ['install-julia.sh']
   register: languages_2_result
   changed_when: languages_2_result.rc == 0
   tags: ['languages']
@@ -386,6 +388,8 @@
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
   become: true
+  # The upstream Ubuntu 26.04 x64 template omits these installers.
+  when: ubuntu_release != '26.04' or (item | basename) not in ['install-miniconda.sh', 'install-pulumi.sh']
   register: misc_tools_result
   changed_when: misc_tools_result.rc == 0
   tags: ['misc']

@@ -25,6 +25,7 @@
   ansible.builtin.shell: "{{ installer_script_folder }}/configure-apt-sources.sh"
   environment:
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
+    APT_SNAPSHOT_TIMESTAMP: "{{ apt_snapshot_timestamp | default('') }}"
     DEBIAN_FRONTEND: noninteractive
   become: true
   register: apt_sources_result
