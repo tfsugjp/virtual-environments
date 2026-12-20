@@ -18,6 +18,7 @@
       - -OutputDirectory
       - "{{ image_folder }}"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     IMAGE_VERSION: "{{ image_version }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
   register: software_report_result
@@ -35,6 +36,7 @@
       - -OutputDirectory
       - "{{ image_folder }}"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
   register: test_results
   failed_when: test_results.rc != 0
@@ -178,6 +180,7 @@
 - name: Post-build validation
   ansible.builtin.shell: "{{ installer_script_folder }}/post-build-validation.sh"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
   become: true
   register: validation_result

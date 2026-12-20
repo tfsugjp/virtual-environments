@@ -59,6 +59,7 @@
     - "{{ installer_script_folder }}/install-kubernetes-tools.sh"
     - "{{ installer_script_folder }}/install-awf.sh"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
@@ -70,6 +71,7 @@
 - name: Install Ruby (runner-images script)
   ansible.builtin.shell: "{{ installer_script_folder }}/install-ruby.sh"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
@@ -167,6 +169,7 @@
     - "{{ installer_script_folder }}/install-php.sh"
     - "{{ installer_script_folder }}/install-kotlin.sh"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
@@ -238,6 +241,7 @@
     - "{{ installer_script_folder }}/install-python.sh"
     - "{{ installer_script_folder }}/install-pypy.sh"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
@@ -384,6 +388,7 @@
     - "{{ installer_script_folder }}/install-zstd.sh"
     - "{{ installer_script_folder }}/configure-dpkg.sh"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
     DEBIAN_FRONTEND: noninteractive

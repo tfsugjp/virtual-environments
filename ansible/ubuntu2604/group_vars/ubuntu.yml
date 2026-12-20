@@ -2,6 +2,7 @@
 image_folder: "/imagegeneration"
 helper_script_folder: "/imagegeneration/helpers"
 installer_script_folder: "/imagegeneration/installers"
+agent_tools_directory: "/opt/hostedtoolcache"
 imagedata_file: "/imagegeneration/imagedata.json"
 
 image_version: "local"
