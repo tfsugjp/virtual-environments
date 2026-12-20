@@ -4,6 +4,7 @@ import configparser
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -139,6 +140,208 @@ printf '%s\\n' 'docker:x:987:' > "$GROUP_STATE"
         self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
         self.assertNotIn("completed", result.stdout)
         self.assertFalse(self.state.exists())
+
+
+@unittest.skipUnless(shutil.which("bash"), "Bash is unavailable")
+class DockerSocketPermissions(unittest.TestCase):
+    def setUp(self):
+        # Keep Unix socket paths short on both macOS and Linux.
+        temp = tempfile.TemporaryDirectory(prefix="dg-", dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.socket = self.root / "docker.sock"
+        self.config = self.root / "tmpfiles" / "docker.conf"
+        self.dropin_dir = self.root / "systemd" / "docker.service.d"
+        self.dropin = self.dropin_dir / "90-tfsugjp-socket-permissions.conf"
+        self.config.parent.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.calls = self.root / "calls"
+        self.active = self.root / "active"
+        self.socket_marker = self.root / "socket-marker"
+        self.env = {
+            **os.environ,
+            "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", ""),
+            "CALLS": str(self.calls),
+            "SOCKET_PATH": str(self.socket),
+            "SOCKET_MARKER": str(self.socket_marker),
+            "ACTIVE_STATE": str(self.active),
+            "CONFIG_PATH": str(self.config),
+        }
+        self.stub("getent", '[ "$1" = group ] && [ "$2" = docker ]')
+        self.stub("groupadd", 'echo "Unexpected groupadd" >&2; exit 42')
+        self.stub("sudo", 'exec "$@"')
+        self.stub("sleep", ":")
+        self.stub("systemctl", """
+echo "systemctl $*" >> "$CALLS"
+case "$1" in
+    is-active) [ -f "$ACTIVE_STATE" ] ;;
+    start)
+        : > "$SOCKET_PATH"
+        : > "$SOCKET_MARKER"
+        touch "$ACTIVE_STATE"
+        ;;
+    *) exit 0 ;;
+esac
+""")
+        self.stub("systemd-tmpfiles", """
+echo "tmpfiles $*" >> "$CALLS"
+[ "$1" = --create ] && [ "$2" = "$CONFIG_PATH" ] || exit 64
+python3 -c '
+import os, stat
+from pathlib import Path
+path = os.environ["SOCKET_PATH"]
+rule = Path(os.environ["CONFIG_PATH"]).read_text().strip().split()
+assert rule == ["z", path, "0660", "-", "docker", "-", "-"]
+assert Path(os.environ["SOCKET_MARKER"]).is_file()
+assert stat.S_ISREG(os.lstat(path).st_mode)
+if stat.S_IMODE(os.lstat(path).st_mode) != 0o660:
+    os.chmod(path, 0o660)
+'
+""")
+
+    def stub(self, name, body):
+        path = self.bin / name
+        path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def run_block(self):
+        script = INSTALLER.read_text(encoding="utf-8")
+        match = re.search(
+            r"(?ms)^# Preserve the Docker group ID.*?(?=^docker info$)", script
+        )
+        self.assertIsNotNone(match, "Docker socket configuration block is missing")
+        block = match[0]
+        # The sandbox may prohibit binding Unix sockets. A marker distinguishes
+        # the simulated socket from an ordinary conflicting file.
+        self.assertIn("[[ -S /run/docker.sock && ! -L /run/docker.sock ]]", block)
+        block = block.replace(
+            "[[ -S /run/docker.sock && ! -L /run/docker.sock ]]",
+            '[[ -f "$SOCKET_MARKER" && -f /run/docker.sock && ! -L /run/docker.sock ]]',
+        )
+        # No system paths are accessed by the extracted block.
+        for original, replacement in (
+            ("/run/docker.sock", str(self.socket)),
+            ("/etc/tmpfiles.d/docker.conf", str(self.config)),
+            ("/etc/systemd/system/docker.service.d", str(self.dropin_dir)),
+            ("/usr/bin/systemd-tmpfiles", str(self.bin / "systemd-tmpfiles")),
+        ):
+            block = block.replace(original, replacement)
+        return subprocess.run(
+            ["bash", "-e", "-c", block], env=self.env, text=True,
+            capture_output=True, timeout=15,
+        )
+
+    def run_hook(self):
+        content = self.dropin.read_text(encoding="utf-8")
+        command = next(line for line in content.splitlines() if line.startswith("ExecStartPost="))
+        self.assertTrue(command.startswith("ExecStartPost=-"))
+        arguments = shlex.split(command.removeprefix("ExecStartPost=-"))
+        # Substitute the socket type check for the isolated fixture.
+        self.assertIn(f"-S {self.socket}", arguments[2])
+        arguments[2] = arguments[2].replace(f"-S {self.socket}", f"-f {self.socket}")
+        return subprocess.run(
+            arguments, env=self.env,
+            text=True, capture_output=True, timeout=15,
+        )
+
+    def test_start_then_apply_and_repeat_without_rewriting_config(self):
+        result = self.run_block()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.socket_marker.is_file())
+        self.assertTrue(self.socket.is_file())
+        self.assertEqual(self.socket.stat().st_mode & 0o777, 0o660)
+        self.assertEqual(self.config.read_text().strip(), f"z {self.socket} 0660 - docker - -")
+        calls = self.calls.read_text().splitlines()
+        self.assertLess(calls.index("systemctl start docker.service"),
+                        calls.index(f"tmpfiles --create {self.config}"))
+        config_stat, dropin_stat = self.config.stat(), self.dropin.stat()
+        result = self.run_block()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.config.stat().st_mtime_ns, config_stat.st_mtime_ns)
+        self.assertEqual(self.dropin.stat().st_mtime_ns, dropin_stat.st_mtime_ns)
+        self.assertEqual(self.calls.read_text().count("systemctl start docker.service"), 1)
+        hook = self.run_hook()
+        self.assertEqual(hook.returncode, 0, hook.stdout + hook.stderr)
+        self.assertEqual(self.socket.stat().st_mode & 0o777, 0o660)
+
+    def test_migrate_only_known_legacy_configuration(self):
+        self.config.write_text(f"L {self.socket} - - - - root docker 0770\n")
+        result = self.run_block()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.config.read_text().strip(), f"z {self.socket} 0660 - docker - -")
+
+    def test_unexpected_configs_are_preserved(self):
+        for path in (self.config, self.dropin):
+            with self.subTest(path=path):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("administrator configuration\n")
+                result = self.run_block()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Refusing to overwrite", result.stderr)
+                self.assertEqual(path.read_text(), "administrator configuration\n")
+                path.unlink()
+                self.assertFalse(self.active.exists())
+
+    def test_configuration_symlinks_are_never_followed(self):
+        target = self.root / "target"
+        target.write_text("keep")
+        for path in (self.config, self.dropin):
+            with self.subTest(path=path):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(target)
+                result = self.run_block()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unexpected configuration path", result.stderr)
+                self.assertTrue(path.is_symlink())
+                self.assertEqual(target.read_text(), "keep")
+                path.unlink()
+                self.assertFalse(self.active.exists())
+
+    def test_missing_socket_after_start_fails_without_applying_rules(self):
+        self.active.touch()
+        result = self.run_block()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not create the expected socket", result.stderr)
+        self.assertNotIn("tmpfiles --create", self.calls.read_text())
+
+    def test_socket_symlinks_and_regular_files_are_never_modified(self):
+        target = self.root / "target"
+        for kind in ("dangling link", "link", "file"):
+            with self.subTest(kind=kind):
+                if kind == "file":
+                    self.socket.write_text("keep")
+                else:
+                    if kind == "link":
+                        target.write_text("keep")
+                    self.socket.symlink_to(target)
+                result = self.run_block()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Refusing to modify", result.stderr)
+                self.assertFalse(self.config.exists())
+                self.assertFalse(self.active.exists())
+                if kind == "file":
+                    self.assertEqual(self.socket.read_text(), "keep")
+                else:
+                    self.assertTrue(self.socket.is_symlink())
+                self.socket.unlink()
+
+    def test_start_hook_skips_missing_and_symlink_paths(self):
+        result = self.run_block()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.socket.unlink()
+        self.calls.unlink()
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("skipping permission adjustment", result.stderr)
+        target = self.root / "other.sock"
+        target.write_text("keep")
+        self.socket.symlink_to(target)
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.socket.is_symlink())
+        self.assertEqual(target.read_text(), "keep")
+        self.assertFalse(self.calls.exists())
 
 
 if __name__ == "__main__":
