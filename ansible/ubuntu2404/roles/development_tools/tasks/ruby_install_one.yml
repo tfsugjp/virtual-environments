@@ -89,10 +89,26 @@
     msg: "ruby-builder release '{{ _ruby_selected_tag }}' is missing asset '{{ _ruby_asset_name }}'"
   when: _ruby_asset is not mapping or (_ruby_download_url | length == 0)
 
+- name: Inspect the Ruby version path without following links
+  ansible.builtin.stat:
+    path: "{{ _ruby_version_dir }}"
+    follow: false
+  register: _ruby_version_path
+  become: true
+
+- name: Reject unsafe Ruby version paths
+  ansible.builtin.fail:
+    msg: "Ruby version path must be a directory or absent and must not be a symlink: {{ _ruby_version_dir }}"
+  when: >-
+    (_ruby_version_path.stat.islnk | default(false)) or
+    ((_ruby_version_path.stat.exists | default(false)) and
+     not (_ruby_version_path.stat.isdir | default(false)))
+
 - name: Create Ruby version directory
   ansible.builtin.file:
     path: "{{ _ruby_version_dir }}"
     state: directory
+    follow: false
     mode: '0755'
   become: true
 

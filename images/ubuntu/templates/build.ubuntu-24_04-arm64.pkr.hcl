@@ -4,7 +4,7 @@ build {
 
   provisioner "shell" {
     execute_command = "sudo sh -c '{{ .Vars }} {{ .Path }}'"
-    inline          = ["mkdir ${var.image_folder}", "chmod 777 ${var.image_folder}"]
+    inline          = ["test -n \"$SUDO_USER\" && test ! -L \"${var.image_folder}\" && install -d -m 0755 -o \"$SUDO_USER\" -g root -- \"${var.image_folder}\""]
   }
 
   provisioner "file" {

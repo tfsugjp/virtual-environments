@@ -4,6 +4,20 @@
 ##  Desc:  Install Ruby requirements and ruby gems
 ################################################################################
 
+ensure_ruby_directory() {
+    local directory=$1
+    if [[ -L "$directory" || ( -e "$directory" && ! -d "$directory" ) ]]; then
+        echo "Refusing to use an unsafe Ruby directory: $directory" >&2
+        return 1
+    fi
+    mkdir -p -- "$directory"
+}
+
+# Allow isolated tests to exercise directory checks without installing packages.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return
+fi
+
 # Source the helpers for use with the script
 source $HELPER_SCRIPTS/os.sh
 source $HELPER_SCRIPTS/install.sh
@@ -29,24 +43,27 @@ arch=$(get_toolset_value '.toolcache[] | select(.name | contains("Ruby")) | .arc
 ruby_path="$AGENT_TOOLSDIRECTORY/Ruby"
 
 echo "Check if Ruby hostedtoolcache folder exist..."
-if [[ ! -d $ruby_path ]]; then
-    mkdir -p $ruby_path
-fi
+ensure_ruby_directory "$AGENT_TOOLSDIRECTORY"
+ensure_ruby_directory "$ruby_path"
 
 for toolset_version in ${toolset_versions[@]}; do
     download_url=$(resolve_github_release_asset_url "ruby/ruby-builder" "test(\"ruby-${toolset_version}-ubuntu-${platform_version}-${arch}.tar.gz\")" "${toolset_version}" "false" "true")
     package_tar_name="${download_url##*/}"
     ruby_version=$(echo "$package_tar_name" | cut -d'-' -f 2)
+    if [[ ! "$ruby_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "Invalid Ruby version: $ruby_version" >&2
+        exit 1
+    fi
     ruby_version_path="$ruby_path/$ruby_version"
 
     echo "Create Ruby $ruby_version directory..."
-    mkdir -p $ruby_version_path
+    ensure_ruby_directory "$ruby_version_path"
 
     echo "Downloading tar archive $package_tar_name"
     package_archive_path=$(download_with_retry "$download_url")
 
     echo "Expand '$package_tar_name' to the '$ruby_version_path' folder"
-    tar xf "$package_archive_path" -C $ruby_version_path
+    tar xf "$package_archive_path" -C "$ruby_version_path"
 
     complete_file_path="$ruby_version_path/$arch.complete"
     if [[ ! -f $complete_file_path ]]; then

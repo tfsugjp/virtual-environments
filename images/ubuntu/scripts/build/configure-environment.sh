@@ -40,10 +40,13 @@ sed -i 's/::1 ip6-localhost ip6-loopback/::1     localhost ip6-localhost ip6-loo
 
 # Prepare directory and env variable for toolcache
 AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
-mkdir $AGENT_TOOLSDIRECTORY
+if [[ -L "$AGENT_TOOLSDIRECTORY" ]]; then
+    echo "Refusing to use a symlink as the tool cache: $AGENT_TOOLSDIRECTORY" >&2
+    exit 1
+fi
+mkdir -p -m 0755 "$AGENT_TOOLSDIRECTORY"
 set_etc_environment_variable "AGENT_TOOLSDIRECTORY" "${AGENT_TOOLSDIRECTORY}"
 set_etc_environment_variable "RUNNER_TOOL_CACHE" "${AGENT_TOOLSDIRECTORY}"
-chmod -R 777 $AGENT_TOOLSDIRECTORY
 
 # https://github.com/actions/runner-images/issues/15108
 # Ubuntu 26.04 no longer reads /etc/sysctl.conf, so kernel parameters go to a sysctl.d drop-in

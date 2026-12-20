@@ -4,42 +4,72 @@
   ansible.builtin.file:
     path: "{{ image_folder }}"
     state: directory
-    mode: '0777'
+    follow: false
+    owner: root
+    group: root
+    mode: '0755'
   become: true
 
-- name: Generate software report
-  ansible.builtin.command:
-    argv:
-      - pwsh
-      - -NoProfile
-      - -NonInteractive
-      - -File
-      - "{{ image_folder }}/SoftwareReport/Generate-SoftwareReport.ps1"
-      - -OutputDirectory
-      - "{{ image_folder }}"
-  environment:
-    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
-    IMAGE_VERSION: "{{ image_version }}"
-    INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
-  register: software_report_result
-  changed_when: software_report_result.rc == 0
-  failed_when: software_report_result.rc != 0
+- name: Create a private validation output directory
+  ansible.builtin.tempfile:
+    state: directory
+    path: /var/tmp
+    prefix: runner-validation-
+  register: _validation_output
 
-- name: Run all tests
-  ansible.builtin.command:
-    argv:
-      - pwsh
-      - -NoProfile
-      - -NonInteractive
-      - -File
-      - "{{ image_folder }}/tests/RunAll-Tests.ps1"
-      - -OutputDirectory
-      - "{{ image_folder }}"
-  environment:
-    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
-    INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
-  register: test_results
-  failed_when: test_results.rc != 0
+- name: Generate and collect validation outputs
+  block:
+    - name: Generate software report
+      ansible.builtin.command:
+        argv:
+          - pwsh
+          - -NoProfile
+          - -NonInteractive
+          - -File
+          - "{{ image_folder }}/SoftwareReport/Generate-SoftwareReport.ps1"
+          - -OutputDirectory
+          - "{{ _validation_output.path }}"
+      environment:
+        AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
+        IMAGE_VERSION: "{{ image_version }}"
+        INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
+      register: software_report_result
+      changed_when: software_report_result.rc == 0
+      failed_when: software_report_result.rc != 0
+
+    - name: Run all tests
+      ansible.builtin.command:
+        argv:
+          - pwsh
+          - -NoProfile
+          - -NonInteractive
+          - -File
+          - "{{ image_folder }}/tests/RunAll-Tests.ps1"
+          - -OutputDirectory
+          - "{{ _validation_output.path }}"
+      environment:
+        AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
+        INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
+      register: test_results
+      failed_when: test_results.rc != 0
+
+    - name: Copy reports into the protected image folder
+      ansible.builtin.copy:
+        src: "{{ _validation_output.path }}/{{ item }}"
+        dest: "{{ image_folder }}/{{ item }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - software-report.md
+        - software-report.json
+      become: true
+  always:
+    - name: Remove the private validation output directory
+      ansible.builtin.file:
+        path: "{{ _validation_output.path }}"
+        state: absent
 
 - name: Verify software report exists
   ansible.builtin.stat:
