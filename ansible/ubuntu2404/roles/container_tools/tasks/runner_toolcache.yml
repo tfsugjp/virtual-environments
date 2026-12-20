@@ -1,0 +1,192 @@
+---
+- name: Require an installed runner service
+  ansible.builtin.assert:
+    that:
+      - _runner_service_name is match('^actions[.]runner[.][A-Za-z0-9_.:@-]+[.]service$')
+      - not (_runner_service_name is search('@[.]service$'))
+      - _runner_service_name in (ansible_facts.services | default({}))
+      - ansible_facts.getent_passwd.get('gha-runner', none) is not none
+    fail_msg: "Runtime toolcache configuration requires an exact installed runner service and the gha-runner account."
+
+- name: Inspect the runner service identity and working directory
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - "{{ _runner_service_name }}"
+      - --property=User
+      - --property=WorkingDirectory
+  become: true
+  register: _runner_unit_properties
+  changed_when: false
+
+- name: Require the expected runner identity and a safe working directory
+  ansible.builtin.assert:
+    that:
+      - "'User=gha-runner' in _runner_unit_properties.stdout_lines"
+      - "(_runner_unit_properties.stdout_lines | select('match', '^WorkingDirectory=/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$') | list | length) == 1"
+      - "not (_runner_unit_properties.stdout_lines | select('match', '^WorkingDirectory=') | first | default('') | regex_search('(^|/)[.][.](/|$)'))"
+    fail_msg: "The named service must run as gha-runner with a normalized absolute working directory."
+
+- name: Record the runner working directory
+  ansible.builtin.set_fact:
+    _runner_working_directory: >-
+      {{ _runner_unit_properties.stdout_lines | select('match', '^WorkingDirectory=')
+         | first | regex_replace('^WorkingDirectory=', '') }}
+
+- name: Inspect runner-owned configuration without privilege
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - "{{ _runner_working_directory }}"
+    - "{{ _runner_working_directory }}/.env"
+  become: true
+  become_user: gha-runner
+  register: _runner_configuration_paths
+
+- name: Reject unsafe runner configuration paths
+  ansible.builtin.assert:
+    that:
+      - _runner_configuration_paths.results[0].stat.isdir | default(false)
+      - not (_runner_configuration_paths.results[0].stat.islnk | default(false))
+      - >-
+        not (_runner_configuration_paths.results[1].stat.exists | default(false)) or
+        ((_runner_configuration_paths.results[1].stat.isreg | default(false)) and
+         not (_runner_configuration_paths.results[1].stat.islnk | default(false)) and
+         ((_runner_configuration_paths.results[1].stat.nlink | default(0)) == 1))
+    fail_msg: "The runner working directory or .env file is unsafe."
+
+- name: Inspect systemd configuration ancestors
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - /etc
+    - /etc/systemd
+    - /etc/systemd/system
+  become: true
+  register: _runner_systemd_ancestors
+
+- name: Require protected systemd configuration ancestors
+  ansible.builtin.assert:
+    that:
+      - item.stat.isdir | default(false)
+      - not (item.stat.islnk | default(false))
+      - (item.stat.uid | default(-1)) == 0
+      - not (item.stat.wgrp | default(true))
+      - not (item.stat.woth | default(true))
+  loop: "{{ _runner_systemd_ancestors.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Inspect the runner service drop-in directory
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ _runner_service_name }}.d"
+    follow: false
+    get_checksum: false
+  become: true
+  register: _runner_dropin_directory
+
+- name: Reject an unsafe runner service drop-in directory
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (_runner_dropin_directory.stat.exists | default(false)) or
+        ((_runner_dropin_directory.stat.isdir | default(false)) and
+         not (_runner_dropin_directory.stat.islnk | default(false)) and
+         ((_runner_dropin_directory.stat.uid | default(-1)) == 0) and
+         not (_runner_dropin_directory.stat.wgrp | default(true)) and
+         not (_runner_dropin_directory.stat.woth | default(true)))
+    fail_msg: "The runner service drop-in directory is unsafe."
+
+- name: Inspect the managed runner service drop-in
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ _runner_service_name }}.d/90-runner-toolcache.conf"
+    follow: false
+    get_checksum: false
+  become: true
+  register: _runner_dropin_file
+
+- name: Reject an unsafe runner service drop-in
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (_runner_dropin_file.stat.exists | default(false)) or
+        ((_runner_dropin_file.stat.isreg | default(false)) and
+         not (_runner_dropin_file.stat.islnk | default(false)) and
+         ((_runner_dropin_file.stat.uid | default(-1)) == 0) and
+         ((_runner_dropin_file.stat.nlink | default(0)) == 1) and
+         not (_runner_dropin_file.stat.wgrp | default(true)) and
+         not (_runner_dropin_file.stat.woth | default(true)))
+    fail_msg: "The managed runner service drop-in is unsafe."
+
+- name: Create the protected runner service drop-in directory
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ _runner_service_name }}.d"
+    state: directory
+    follow: false
+    owner: root
+    group: root
+    mode: '0755'
+  become: true
+
+- name: Configure the runner service runtime cache
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ _runner_service_name }}.d/90-runner-toolcache.conf"
+    owner: root
+    group: root
+    mode: '0644'
+    follow: false
+    content: |
+      [Service]
+      Environment=RUNNER_TOOL_CACHE=/opt/runner-toolcache
+      Environment=AGENT_TOOLSDIRECTORY=/opt/runner-toolcache
+  become: true
+  register: _runner_dropin
+  notify: Restart GitHub Actions runner after toolcache changes
+
+- name: Reload the systemd unit configuration
+  ansible.builtin.systemd:
+    daemon_reload: true
+  become: true
+  when: _runner_dropin.changed
+
+# The runner loads .env after systemd supplies its environment.
+- name: Set runtime cache variables in the runner environment
+  ansible.builtin.lineinfile:
+    path: "{{ _runner_working_directory }}/.env"
+    regexp: "^{{ item }}="
+    line: "{{ item }}=/opt/runner-toolcache"
+    create: true
+    mode: '0600'
+  loop:
+    - RUNNER_TOOL_CACHE
+    - AGENT_TOOLSDIRECTORY
+  become: true
+  become_user: gha-runner
+  no_log: true
+  register: _runner_environment
+  notify: Restart GitHub Actions runner after toolcache changes
+
+- name: Warn when a runner restart has not been authorized
+  ansible.builtin.debug:
+    msg: >-
+      The runner toolcache configuration is installed. Restart the named runner
+      during a safe maintenance window to apply it to the running process.
+  when: not (_docker_runner_restart_allowed | default(false) | bool)
+
+- name: Warn when existing runner configuration does not schedule a restart
+  ansible.builtin.debug:
+    msg: >-
+      The runner toolcache configuration was already present. If the running
+      process has not loaded it, restart the runner during a safe window.
+  when:
+    - _docker_runner_restart_allowed | default(false) | bool
+    - not (_runner_dropin.changed or _runner_environment.changed or (_docker_runner_group_with_restart.changed | default(false)))

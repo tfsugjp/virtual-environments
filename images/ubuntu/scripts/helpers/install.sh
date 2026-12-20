@@ -4,13 +4,72 @@
 ##  Desc:  Helper functions for installing tools
 ################################################################################
 
-download_with_retry() {
+# Invoke the trusted helper directly when privileged PATH excludes local bin.
+invoke_tests() {
+    /usr/bin/bash "$HELPER_SCRIPTS/invoke-tests.sh" "$@"
+}
+
+validate_download_path() {
+    /usr/bin/python3 -I - "$1" "${2:-file}" <<'PYTHON'
+import os
+import stat
+import sys
+
+path, kind = sys.argv[1:]
+if not os.path.isabs(path) or os.path.normpath(path) != path or path == "/":
+    sys.exit(f"Invalid download path: {path}")
+parts = path.split("/")[1:]
+current = "/"
+for index, part in enumerate(parts):
+    current = os.path.join(current, part)
+    try:
+        info = os.lstat(current)
+    except FileNotFoundError:
+        if index == len(parts) - 1 and kind == "file":
+            break
+        sys.exit(f"Missing download directory: {current}")
+    if index == len(parts) - 1 and kind == "file":
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or info.st_mode & 0o022):
+            sys.exit(f"Unsafe download destination: {current}")
+        continue
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid()):
+        sys.exit(f"Unprotected download directory: {current}")
+    if info.st_mode & 0o022:
+        # A root-owned sticky ancestor such as /tmp cannot replace a
+        # protected child. The destination's immediate parent must be private.
+        sticky_ancestor = info.st_uid == 0 and info.st_mode & stat.S_ISVTX
+        immediate_parent = index == len(parts) - 2 and kind == "file"
+        if not sticky_ancestor or immediate_parent:
+            sys.exit(f"Writable download directory: {current}")
+PYTHON
+}
+
+download_with_retry() (
+    local PATH=/usr/sbin:/usr/bin:/sbin:/bin
     local url=$1
     local download_path=$2
+    local default_dir= stage= success=false name
 
     if [ -z "$download_path" ]; then
-        download_path="/tmp/$(basename "$url")"
+        name=${url##*/}
+        if [[ -z "$name" || "$name" == . || "$name" == .. ]]; then
+            echo "Invalid download filename: $url" >&2
+            return 1
+        fi
+        validate_download_path /tmp directory || return 1
+        default_dir=$(mktemp -d /tmp/runner-download.XXXXXXXX) || return 1
+        download_path="$default_dir/$name"
     fi
+    cleanup_download() {
+        [[ -z "$stage" ]] || rm -rf -- "$stage"
+        if [[ -n "$default_dir" && "$success" != true ]]; then
+            rm -rf -- "$default_dir"
+        fi
+    }
+    trap cleanup_download EXIT
+    validate_download_path "$download_path" || return 1
+    stage=$(mktemp -d "${download_path%/*}/.runner-download.XXXXXXXX") || return 1
 
     echo "Downloading package from $url to $download_path..." >&2
 
@@ -19,7 +78,7 @@ download_with_retry() {
 
     for ((retries=20; retries>0; retries--)); do
         attempt_start_time=$(date +%s)
-        if http_code=$(curl -4sSLo "$download_path" "$url" -w '%{http_code}'); then
+        if http_code=$(curl -q -4sSLo "$stage/download" -w '%{http_code}' -- "$url"); then
             attempt_seconds=$(($(date +%s) - attempt_start_time))
             if [ "$http_code" -eq 200 ]; then
                 echo "Package downloaded in $attempt_seconds seconds" >&2
@@ -42,8 +101,11 @@ download_with_retry() {
         sleep $interval
     done
 
-    echo "$download_path"
-}
+    chmod 0644 "$stage/download" || return 1
+    mv -T -- "$stage/download" "$download_path" || return 1
+    success=true
+    printf '%s\n' "$download_path"
+)
 
 get_toolset_value() {
     local toolset_path="${INSTALLER_SCRIPT_FOLDER}/toolset.json"

@@ -9,3 +9,7 @@
 # manually during a safe window to refresh the runner's process groups.
 container_tools_restart_services: false
 container_tools_runner_service_name: ""
+
+# Configure a single detected runner or the explicitly named service.
+# Restarting it still requires container_tools_restart_services.
+container_tools_configure_runner_toolcache: true

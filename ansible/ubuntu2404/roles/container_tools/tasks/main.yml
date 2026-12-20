@@ -99,16 +99,59 @@
     fail_key: false
   when: not ansible_check_mode
 
+- name: Find installed GitHub Actions runner services
+  ansible.builtin.set_fact:
+    _runner_service_candidates: >-
+      {{ ansible_facts.services | default({}) | dict2items | map(attribute='key')
+         | select('match', '^actions[.]runner[.][A-Za-z0-9_.:@-]+[.]service$')
+         | reject('search', '@[.]service$') | sort | list }}
+  when: not ansible_check_mode
+
+- name: Require an unambiguous runner service selection
+  ansible.builtin.assert:
+    that:
+      - >-
+        (container_tools_runner_service_name | length == 0 and _runner_service_candidates | length <= 1) or
+        (container_tools_runner_service_name in _runner_service_candidates)
+    fail_msg: "Multiple or invalid runner services. Set container_tools_runner_service_name to one exact installed unit."
+  when:
+    - not ansible_check_mode
+    - (container_tools_configure_runner_toolcache | bool) or (container_tools_restart_services | bool)
+
+- name: Select the runner service
+  ansible.builtin.set_fact:
+    _runner_service_name: >-
+      {{ container_tools_runner_service_name if (container_tools_runner_service_name | length > 0)
+         else (_runner_service_candidates | first | default('')) }}
+  when: not ansible_check_mode
+
 - name: Check whether runner service restarts are authorized
   ansible.builtin.set_fact:
     _docker_runner_restart_allowed: >-
       {{
         (container_tools_restart_services | bool)
-        and (container_tools_runner_service_name is match('^actions[.]runner[.][A-Za-z0-9_.:@-]+[.]service$'))
-        and not (container_tools_runner_service_name is search('@[.]service$'))
-        and (container_tools_runner_service_name in (ansible_facts.services | default({})))
+        and (_runner_service_name is match('^actions[.]runner[.][A-Za-z0-9_.:@-]+[.]service$'))
+        and not (_runner_service_name is search('@[.]service$'))
+        and (_runner_service_name in (ansible_facts.services | default({})))
       }}
   when: not ansible_check_mode
+
+- name: Configure the named runner's runtime toolcache
+  ansible.builtin.include_tasks: runner_toolcache.yml
+  when:
+    - not ansible_check_mode
+    - container_tools_configure_runner_toolcache | bool
+    - _runner_service_name | length > 0
+
+- name: Warn when no GitHub Actions runner service is installed
+  ansible.builtin.debug:
+    msg: >-
+      No GitHub Actions runner service was found. Configure its RUNNER_TOOL_CACHE
+      and AGENT_TOOLSDIRECTORY to /opt/runner-toolcache when registering the runner.
+  when:
+    - not ansible_check_mode
+    - container_tools_configure_runner_toolcache | bool
+    - _runner_service_name | length == 0
 
 - name: Add the existing runner to the Docker group with restart notifications
   ansible.builtin.user:
