@@ -342,6 +342,11 @@ class PackerCommonAptTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
+        self.helpers = self.root / "helpers"
+        self.helpers.mkdir()
+        shutil.copyfile(ROOT / "images/ubuntu/scripts/helpers/install.sh", self.helpers / "install.sh")
+        with (self.helpers / "install.sh").open("a", encoding="utf-8") as helpers:
+            helpers.write('\ninvoke_tests() { "$STUBS/invoke_tests" "$@"; }\n')
         self.calls = self.root / "apt-calls"
         self.validation = self.root / "validation"
         self.toolset = self.root / "toolset.json"
@@ -375,7 +380,8 @@ printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$APT_CALLS"
         self.env = {
             **os.environ,
             "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", ""),
-            "HELPER_SCRIPTS": str(ROOT / "images/ubuntu/scripts/helpers"),
+            "HELPER_SCRIPTS": str(self.helpers),
+            "STUBS": str(self.bin),
             "INSTALLER_SCRIPT_FOLDER": str(self.root),
             "APT_CALLS": str(self.calls),
             "VALIDATION_FILE": str(self.validation),
