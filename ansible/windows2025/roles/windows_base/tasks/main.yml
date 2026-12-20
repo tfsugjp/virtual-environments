@@ -29,7 +29,6 @@
 - name: Detect controller asset paths
   ansible.builtin.set_fact:
     _scripts_base: "{{ scripts_source_base | default(playbook_dir ~ '/../../../images/windows', true) }}"
-    _toolset_copy_source: "{{ _toolset_source_path | default(playbook_dir ~ '/../toolsets/toolset-2025.json', true) }}"
   delegate_to: localhost
 
 - name: Copy build scripts to target
@@ -70,7 +69,7 @@
 
 - name: Copy toolset JSON to target
   ansible.windows.win_copy:
-    src: "{{ _toolset_copy_source }}"
+    src: "{{ _toolset_source_path }}"
     dest: "{{ image_folder }}\\toolset.json"
   become: true
 

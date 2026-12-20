@@ -179,6 +179,13 @@ function Get-WinAppDriver {
     return $winAppDriverVersion
 }
 
+function Get-WixVersion {
+    $regKey = "HKLM:\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    $installedApplications = Get-ItemProperty -Path $regKey
+    $wixToolsetVersion = ($installedApplications | Where-Object { $_.BundleCachePath -imatch ".*\\WiX\d*\.exe$" } | Select-Object -First 1).DisplayName
+    return ($wixToolsetVersion -replace "^WiX Toolset v").Trim()
+}
+
 function Get-ZstdVersion {
     $(zstd --version) -match "v(?<version>\d+\.\d+\.\d+)" | Out-Null
     $zstdVersion = $Matches.Version
@@ -309,6 +316,23 @@ function Get-MongoshVersion {
 
 function Get-WSL2Version {
     return $((Get-AppxPackage -Name "MicrosoftCorporationII.WindowsSubsystemForLinux").version)
+}
+
+function Get-WSLPackageVersion {
+    $previousEncoding = $env:WSL_UTF8
+    try {
+        $env:WSL_UTF8 = "1"
+        $output = wsl.exe --version | Out-String
+        if ($LASTEXITCODE -ne 0) {
+            throw "Unable to read WSL package version: $output"
+        }
+        if ($output -notmatch "WSL version:\s+(?<version>\d+\.\d+\.\d+(?:\.\d+)?)") {
+            throw "Unable to parse WSL package version: $output"
+        }
+        return $Matches.version
+    } finally {
+        $env:WSL_UTF8 = $previousEncoding
+    }
 }
 
 function Get-NinjaVersion {

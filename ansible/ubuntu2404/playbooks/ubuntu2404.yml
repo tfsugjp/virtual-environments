@@ -13,15 +13,18 @@
     - name: Verify SSH connectivity
       ansible.builtin.ping:
     
-    - name: Check Ubuntu release
-      ansible.builtin.command: lsb_release -rs
-      register: ubuntu_version
-      changed_when: false
-      failed_when: ubuntu_version.stdout != ubuntu_release
-    
+    - name: Require the matching Ubuntu x64 image before provisioning
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Ubuntu'
+          - ansible_facts['distribution_version'] == ubuntu_release
+          - ansible_facts['architecture'] == 'x86_64'
+        fail_msg: "This playbook requires Ubuntu {{ ubuntu_release }} x64."
+      tags: [always]
+
     - name: Display Ubuntu version
       ansible.builtin.debug:
-        msg: "Building on Ubuntu {{ ubuntu_version.stdout }}"
+        msg: "Building on Ubuntu {{ ansible_facts['distribution_version'] }}"
     
     - name: Update apt cache
       ansible.builtin.apt:

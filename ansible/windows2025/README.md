@@ -158,7 +158,7 @@ After a successful build, the following files are created in `playbooks/outputs/
 ### Script Execution Errors
 
 - Build scripts are sourced from `images/windows/scripts/build/` and copied to the target
-- The Windows 2025 toolset is sourced from `ansible/windows2025/toolsets/toolset-2025.json`
+- The Windows 2025 toolset is sourced from `images/windows/toolsets/toolset-2025.json`
   and copied to `{{ image_folder }}\toolset.json`
 - Ensure the repository root is accessible from the Ansible controller
 - Check `{{ image_folder }}\build\` on the target for script presence

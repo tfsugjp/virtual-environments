@@ -72,8 +72,16 @@
 - name: Remove Azure Linux Agent configuration for on-premises builds
   ansible.builtin.replace:
     path: "{{ installer_script_folder }}/configure-environment.sh"
-    regexp: '^\s*sed\s+-i\s+.*?/etc/waagent\.conf.*$'
-    replace: ''
+    # Keep the upstream conditional syntactically valid, even on non-Azure hosts.
+    regexp: '^([ \t]*)sed[ \t]+-i[ \t]+[^\n]*?/etc/waagent\.conf[^\n]*$'
+    replace: '\g<1>:'
+  become: true
+
+- name: Only update cloud-init APT templates on hosts that have them
+  ansible.builtin.replace:
+    path: "{{ installer_script_folder }}/configure-apt-sources.sh"
+    regexp: '^([ \t]*)(cp -f [^\n]+ /etc/cloud/templates/[^\n]+)$'
+    replace: '\g<1>if [[ -d /etc/cloud/templates ]]; then \g<2>; fi'
   become: true
 
 - name: Make toolcache directory creation safe in configure-environment.sh

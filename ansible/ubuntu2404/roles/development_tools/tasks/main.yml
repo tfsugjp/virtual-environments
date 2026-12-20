@@ -59,6 +59,7 @@
     - "{{ installer_script_folder }}/install-kubernetes-tools.sh"
     - "{{ installer_script_folder }}/install-awf.sh"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
@@ -70,6 +71,7 @@
 - name: Install Ruby (runner-images script)
   ansible.builtin.shell: "{{ installer_script_folder }}/install-ruby.sh"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
@@ -167,6 +169,7 @@
     - "{{ installer_script_folder }}/install-php.sh"
     - "{{ installer_script_folder }}/install-kotlin.sh"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
@@ -238,10 +241,13 @@
     - "{{ installer_script_folder }}/install-python.sh"
     - "{{ installer_script_folder }}/install-pypy.sh"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
   become: true
+  # The upstream Ubuntu 26.04 x64 template omits these installers.
+  when: ubuntu_release != '26.04' or (item | basename) not in ['install-julia.sh']
   register: languages_2_result
   changed_when: languages_2_result.rc == 0
   tags: ['languages']
@@ -382,10 +388,13 @@
     - "{{ installer_script_folder }}/install-zstd.sh"
     - "{{ installer_script_folder }}/configure-dpkg.sh"
   environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
   become: true
+  # The upstream Ubuntu 26.04 x64 template omits these installers.
+  when: ubuntu_release != '26.04' or (item | basename) not in ['install-miniconda.sh', 'install-pulumi.sh']
   register: misc_tools_result
   changed_when: misc_tools_result.rc == 0
   tags: ['misc']

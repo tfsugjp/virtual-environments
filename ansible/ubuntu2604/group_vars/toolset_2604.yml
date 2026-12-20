@@ -1,4 +1,4 @@
 ---
-# Synchronized from images/ubuntu/toolsets/toolset-2604.json.
-_toolset_source_path: "{{ playbook_dir }}/../toolsets/toolset-2604.json"
+# Parse and deploy the same x64 manifest that the Packer template consumes.
+_toolset_source_path: "{{ playbook_dir }}/../../../images/ubuntu/toolsets/toolset-2604.json"
 toolset: "{{ lookup('file', _toolset_source_path) | from_json }}"
