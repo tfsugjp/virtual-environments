@@ -4,6 +4,10 @@
 ##  Desc:  Configure system and environment
 ################################################################################
 
+# Recheck before changing the environment, including on Ansible runs.
+source "$HELPER_SCRIPTS/check-opt-permissions.sh"
+validate_opt_directory /opt || exit 1
+
 # Source the helpers for use with the script
 source $HELPER_SCRIPTS/os.sh
 source $HELPER_SCRIPTS/etc-environment.sh

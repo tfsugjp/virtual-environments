@@ -4,6 +4,11 @@ build {
 
   provisioner "shell" {
     execute_command = "sudo sh -c '{{ .Vars }} {{ .Path }}'"
+    script          = "${path.root}/../scripts/helpers/check-opt-permissions.sh"
+  }
+
+  provisioner "shell" {
+    execute_command = "sudo sh -c '{{ .Vars }} {{ .Path }}'"
     inline          = ["test -n \"$SUDO_USER\" && test ! -L \"${var.image_folder}\" && install -d -m 0755 -o \"$SUDO_USER\" -g root -- \"${var.image_folder}\""]
   }
 

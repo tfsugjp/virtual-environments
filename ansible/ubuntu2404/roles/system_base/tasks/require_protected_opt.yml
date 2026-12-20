@@ -1,0 +1,19 @@
+---
+- name: Inspect the system tools directory without following links
+  ansible.builtin.stat:
+    path: /opt
+    follow: false
+    get_checksum: false
+  register: _system_opt
+  become: true
+
+- name: Require a protected system tools directory
+  ansible.builtin.assert:
+    that:
+      - _system_opt.stat.isdir | default(false)
+      - not (_system_opt.stat.islnk | default(false))
+      - (_system_opt.stat.uid | default(-1)) == 0
+      - not (_system_opt.stat.wgrp | default(true))
+      - not (_system_opt.stat.woth | default(true))
+    fail_msg: "The system tools directory must be root-owned, not a symlink, and not writable by group or others. Restore it from a trusted baseline before rerunning."
+  become: true

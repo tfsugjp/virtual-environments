@@ -10,6 +10,10 @@
     - ../group_vars/toolset_2604.yml
 
   pre_tasks:
+    - name: Verify the system tools directory before any changes
+      ansible.builtin.import_tasks: ../../ubuntu2404/roles/system_base/tasks/require_protected_opt.yml
+      tags: [always]
+
     - name: Verify SSH connectivity
       ansible.builtin.ping:
 

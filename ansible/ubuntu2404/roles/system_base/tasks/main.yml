@@ -1,6 +1,9 @@
 ---
 # system_base role - Phase 1: Base system setup
 
+- name: Verify the system tools directory before provisioning
+  ansible.builtin.import_tasks: require_protected_opt.yml
+
 - name: Resolve runner-images source paths from the repository checkout
   ansible.builtin.set_fact:
     runner_images_root: "{{ playbook_dir }}/../../.."

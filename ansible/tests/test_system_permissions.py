@@ -11,6 +11,8 @@ import unittest
 SCRIPT = Path(__file__).resolve().parents[2] / "images/ubuntu/scripts/build/configure-system.sh"
 ROOT = SCRIPT.parents[4]
 RUBY_SCRIPT = SCRIPT.with_name("install-ruby.sh")
+ENVIRONMENT_SCRIPT = SCRIPT.with_name("configure-environment.sh")
+OPT_CHECK = ROOT / "images/ubuntu/scripts/helpers/check-opt-permissions.sh"
 
 
 class SystemPermissions(unittest.TestCase):
@@ -200,6 +202,77 @@ exec(compile(code, "toolcache-permissions", "exec"))
         directory.chmod(0o757)
         self.assertNotEqual(check().returncode, 0)
 
+    def test_opt_preflight_rejects_unsafe_paths_without_modifying_them(self):
+        directory = self.root / "opt"
+        directory.mkdir(mode=0o755)
+        directory.chmod(0o755)
+        # Stub the owner lookup so the test does not need root privileges.
+        check = r"""
+stat() {
+    /usr/bin/python3 -c 'import os, stat, sys; print(sys.argv[2], format(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode), "o"))' "${@: -1}" "$MOCK_OWNER"
+}
+source "$1"
+validate_opt_directory "$2"
+"""
+
+        def run(path, owner="0"):
+            return subprocess.run(
+                ["bash", "-c", check, "--", str(OPT_CHECK), str(path)],
+                env={**os.environ, "MOCK_OWNER": owner}, text=True, capture_output=True,
+            )
+
+        self.assertEqual(run(directory).returncode, 0)
+        self.assertNotEqual(run(directory, "1000").returncode, 0)
+        for mode in (0o775, 0o757, 0o777):
+            with self.subTest(mode=oct(mode)):
+                directory.chmod(mode)
+                result = run(directory)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(stat.S_IMODE(directory.stat().st_mode), mode)
+        directory.chmod(0o755)
+        link = self.root / "opt-link"
+        link.symlink_to(directory, target_is_directory=True)
+        self.assertNotEqual(run(link).returncode, 0)
+        self.assertNotEqual(run(self.root / "missing").returncode, 0)
+        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
+
+    def test_opt_preflight_precedes_system_changes(self):
+        script = ENVIRONMENT_SCRIPT.read_text()
+        source = script.index('source "$HELPER_SCRIPTS/check-opt-permissions.sh"')
+        check = script.index("validate_opt_directory /opt || exit 1")
+        self.assertLess(source, check)
+        self.assertLess(check, script.index("source $HELPER_SCRIPTS/os.sh"))
+        self.assertLess(check, script.index('mkdir -p -m 0755 "$AGENT_TOOLSDIRECTORY"'))
+        self.assertNotIn("validate_opt_directory() {", script)
+        helper = OPT_CHECK.read_text()
+        self.assertEqual(helper.count("validate_opt_directory() {"), 1)
+        self.assertIn("validate_opt_directory /opt", helper)
+        for command in ("chmod ", "chown ", "mkdir ", "rm ", "touch "):
+            self.assertNotIn(command, helper)
+        path = ROOT / "ansible/ubuntu2404/roles/system_base/tasks/main.yml"
+        base = path.read_text()
+        common = path.with_name("require_protected_opt.yml")
+        preflight = common.read_text()
+        inspect = preflight.index("- name: Inspect the system tools directory without following links")
+        require = preflight.index("- name: Require a protected system tools directory", inspect)
+        self.assertIn("path: /opt", preflight[inspect:require])
+        self.assertIn("follow: false", preflight[inspect:require])
+        for field in ("isdir", "islnk", "uid", "wgrp", "woth"):
+            self.assertIn("_system_opt.stat." + field, preflight[require:])
+        self.assertIn("ansible.builtin.assert:", preflight[require:])
+        self.assertLess(base.index("import_tasks: require_protected_opt.yml"),
+                        base.index("- name: Create required directories"))
+        for release, relative in (
+            ("ubuntu2404", "../roles/system_base/tasks/require_protected_opt.yml"),
+            ("ubuntu2604", "../../ubuntu2404/roles/system_base/tasks/require_protected_opt.yml"),
+        ):
+            with self.subTest(release=release):
+                playbook = ROOT / f"ansible/{release}/playbooks/{release}.yml"
+                tasks = playbook.read_text().split("  pre_tasks:", 1)[1]
+                self.assertTrue(tasks.lstrip().startswith("- name: Verify the system tools directory"))
+                self.assertIn("import_tasks: " + relative, tasks.split("- name: Verify SSH connectivity", 1)[0])
+                self.assertEqual((playbook.parent / relative).resolve(), common.resolve())
+
     def test_needrestart_setting_is_added_only_once(self):
         config = self.root / "needrestart.conf"
         config.write_text("# qr(^runner-provisioner) => 0,\n$nrconf{override_rc} = {\n};\n")
@@ -268,6 +341,18 @@ ensure_needrestart_setting "$1"
                     self.assertIn("-g root", inline)
                     self.assertIn("${var.image_folder}", inline)
                     self.assertNotIn("777", inline)
+
+    def test_packer_checks_opt_before_any_provisioner(self):
+        for release in ("24_04", "26_04"):
+            for arch in ("", "-arm64"):
+                with self.subTest(release=release, arch=arch):
+                    path = ROOT / f"images/ubuntu/templates/build.ubuntu-{release}{arch}.pkr.hcl"
+                    blocks = path.read_text().split('provisioner "', 2)
+                    self.assertTrue(blocks[1].startswith('shell"'))
+                    self.assertIn("scripts/helpers/check-opt-permissions.sh", blocks[1])
+                    self.assertIn("sudo sh -c", blocks[1])
+                    self.assertNotIn("inline", blocks[1])
+                    self.assertIn("install -d -m 0755", blocks[2].split('provisioner "', 1)[0])
 
     def test_ansible_protected_image_directory_and_private_reports(self):
         roles = ROOT / "ansible/ubuntu2404/roles"
