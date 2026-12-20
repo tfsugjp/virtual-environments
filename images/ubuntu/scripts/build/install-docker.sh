@@ -51,6 +51,10 @@ esac
 
 plugins=$(get_toolset_value '.docker.plugins[] .plugin')
 for plugin in $plugins; do
+    if [[ ! "$plugin" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+        echo "Invalid Docker plugin name: $plugin" >&2
+        exit 1
+    fi
     version=$(get_toolset_value ".docker.plugins[] | select(.plugin == \"$plugin\") | .version")
     filter=$(get_toolset_value ".docker.plugins[] | select(.plugin == \"$plugin\") | .asset")
 
@@ -64,9 +68,18 @@ for plugin in $plugins; do
     fi
 
     url=$(resolve_github_release_asset_url "docker/$plugin" "endswith(\"$filter\")" "$version")
-    binary_path=$(download_with_retry "$url" "/tmp/docker-$plugin")
+    binary_path=$(download_with_retry "$url")
+    validate_download_path /usr/libexec directory
+    if [[ -L /usr/libexec/docker || -e /usr/libexec/docker ]]; then
+        validate_download_path /usr/libexec/docker directory
+    fi
+    if [[ -L /usr/libexec/docker/cli-plugins || -e /usr/libexec/docker/cli-plugins ]]; then
+        validate_download_path /usr/libexec/docker/cli-plugins directory
+    fi
     mkdir -pv "/usr/libexec/docker/cli-plugins"
+    validate_download_path "/usr/libexec/docker/cli-plugins/docker-$plugin"
     install "$binary_path" "/usr/libexec/docker/cli-plugins/docker-$plugin"
+    rm -f -- "$binary_path"
 done
 
 # Preserve the Docker group ID across reruns so existing sockets and runner

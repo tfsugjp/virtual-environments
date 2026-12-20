@@ -4,6 +4,8 @@
     path: /opt
     follow: false
     get_checksum: false
+    get_mime: false
+    get_attributes: false
   register: _system_opt
   become: true
 
@@ -17,3 +19,103 @@
       - not (_system_opt.stat.woth | default(true))
     fail_msg: "The system tools directory must be root-owned, not a symlink, and not writable by group or others. Restore it from a trusted baseline before rerunning."
   become: true
+
+- name: Inspect protected system directories without following links
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - /usr
+    - /usr/bin
+    - /usr/sbin
+    - /usr/local
+    - /usr/local/bin
+    - /usr/local/sbin
+    - /usr/share
+  register: _system_directories
+  become: true
+
+- name: Require protected system directories
+  ansible.builtin.assert:
+    that:
+      - item.stat.isdir | default(false)
+      - not (item.stat.islnk | default(false))
+      - (item.stat.uid | default(-1)) == 0
+      - not (item.stat.wgrp | default(true))
+      - not (item.stat.woth | default(true))
+    fail_msg: "System directories must be root-owned, not symlinks, and not writable by group or others."
+  loop: "{{ _system_directories.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Use the verified system executable search path
+  ansible.builtin.set_fact:
+    _protected_path: /usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+
+- name: Require the protected build toolcache path
+  ansible.builtin.assert:
+    that:
+      - agent_tools_directory == '/opt/hostedtoolcache'
+      - helper_script_folder == image_folder ~ '/helpers'
+      - installer_script_folder == image_folder ~ '/installers'
+      - imagedata_file == image_folder ~ '/imagedata.json'
+    fail_msg: "Privileged provisioning requires the protected build toolcache and image generation paths."
+
+- name: Verify local executable entries before any changes
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../../../images/ubuntu/scripts/helpers/check-build-toolcache.py --local-bin"
+    executable: /usr/bin/python3 -I
+  become: true
+  changed_when: false
+  check_mode: false
+
+- name: Verify the build toolcache before any changes
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../../../images/ubuntu/scripts/helpers/check-build-toolcache.py /opt/hostedtoolcache"
+    executable: /usr/bin/python3 -I
+  become: true
+  changed_when: false
+  check_mode: false
+
+- name: Verify the image generation directory before any changes
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../../../images/ubuntu/scripts/helpers/check-build-toolcache.py {{ image_folder | quote }}"
+    executable: /usr/bin/python3 -I
+  become: true
+  changed_when: false
+  check_mode: false
+
+- name: Verify the shared ghcup directory before any changes
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../../../images/ubuntu/scripts/helpers/check-build-toolcache.py /usr/local/.ghcup"
+    executable: /usr/bin/python3 -I
+  become: true
+  changed_when: false
+  check_mode: false
+
+- name: Verify the shared vcpkg directory before any changes
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../../../images/ubuntu/scripts/helpers/check-build-toolcache.py /usr/local/share/vcpkg"
+    executable: /usr/bin/python3 -I
+  become: true
+  changed_when: false
+  check_mode: false
+
+- name: Verify the protected Android directory before any changes
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../../../images/ubuntu/scripts/helpers/check-build-toolcache.py /usr/local/lib/android"
+    executable: /usr/bin/python3 -I
+  become: true
+  changed_when: false
+  check_mode: false
+
+- name: Verify the protected action archive cache before any changes
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../../../images/ubuntu/scripts/helpers/check-build-toolcache.py /opt/actionarchivecache"
+    executable: /usr/bin/python3 -I
+  become: true
+  changed_when: false
+  check_mode: false

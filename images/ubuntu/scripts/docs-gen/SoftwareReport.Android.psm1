@@ -6,6 +6,8 @@ function Split-TableRowByColumns {
 }
 
 function Get-AndroidSDKRoot {
+    if ($env:ANDROID_SDK_ROOT) { return $env:ANDROID_SDK_ROOT }
+    if ($env:ANDROID_HOME) { return $env:ANDROID_HOME }
     return "/usr/local/lib/android/sdk"
 }
 
@@ -16,7 +18,9 @@ function Get-AndroidSDKManagerPath {
 
 function Get-AndroidInstalledPackages {
     $androidSDKManagerPath = Get-AndroidSDKManagerPath
-    $androidSDKManagerList = Invoke-Expression "$androidSDKManagerPath --list_installed --include_obsolete"
+    $androidSDKRoot = Get-AndroidSDKRoot
+    $androidSDKManagerList = & $androidSDKManagerPath "--sdk_root=$androidSDKRoot" --list_installed --include_obsolete
+    if ($LASTEXITCODE -ne 0) { throw "Unable to list installed Android SDK packages." }
     return $androidSDKManagerList
 }
 
@@ -152,7 +156,7 @@ function Get-AndroidNDKVersions {
     $ndkFolderPath = Join-Path (Get-AndroidSDKRoot) "ndk"
     $versions = Get-ChildItem -Path $ndkFolderPath -Name
     $ndkDefaultVersion = (Get-ToolsetContent).android.ndk.default
-    $ndkDefaultFullVersion = Get-ChildItem "$env:ANDROID_HOME/ndk/$ndkDefaultVersion.*" -Name | Select-Object -Last 1
+    $ndkDefaultFullVersion = Get-ChildItem "$ndkFolderPath/$ndkDefaultVersion.*" -Name | Select-Object -Last 1
 
     return ($versions | ForEach-Object {
         $defaultPostfix = ( $_ -eq $ndkDefaultFullVersion ) ? " (default)" : ""

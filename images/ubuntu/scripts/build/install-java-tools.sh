@@ -5,9 +5,20 @@
 ################################################################################
 
 # Source the helpers for use with the script
-source $HELPER_SCRIPTS/install.sh
-source $HELPER_SCRIPTS/etc-environment.sh
-source $HELPER_SCRIPTS/os.sh
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
+source "$HELPER_SCRIPTS/install.sh"
+source "$HELPER_SCRIPTS/etc-environment.sh"
+source "$HELPER_SCRIPTS/os.sh"
+source "$HELPER_SCRIPTS/check-opt-permissions.sh"
+validate_opt_directory /usr
+validate_opt_directory /usr/lib
+validate_opt_directory /usr/share
+validate_opt_directory /usr/bin
+if [[ ! -e /usr/lib/jvm && ! -L /usr/lib/jvm ]]; then
+    install -d -o root -g root -m 0755 /usr/lib/jvm
+fi
+validate_opt_directory /usr/lib/jvm
 
 if is_x64; then
   java_arch="amd64"
@@ -18,6 +29,62 @@ else
   exit 1
 fi
 
+install_java_archive() (
+    local name=$1 executable=$2 primary=$3 fallback=${4:-} destination="/usr/share/$1" stage archive
+    if [[ -L "$destination" || -e "$destination" ]]; then
+        validate_build_toolcache_stage "$HELPER_SCRIPTS" "$destination"
+        [[ -x "$destination/$executable" ]] || {
+            echo "Incomplete existing installation: $destination" >&2
+            return 1
+        }
+        return 0
+    fi
+    stage=$(mktemp -d /usr/share/.java-tools.XXXXXXXX)
+    trap 'rm -rf -- "$stage"' EXIT
+    if [[ -n "$fallback" ]]; then
+        archive=$(download_with_retry "$primary" "$stage/archive") ||
+            archive=$(download_with_retry "$fallback" "$stage/archive") || return 1
+    else
+        archive=$(download_with_retry "$primary" "$stage/archive") || return 1
+    fi
+    mkdir "$stage/unpacked"
+    unzip -qq "$archive" -d "$stage/unpacked"
+    validate_build_toolcache_stage "$HELPER_SCRIPTS" "$stage/unpacked/$name"
+    [[ -x "$stage/unpacked/$name/$executable" ]] || {
+        echo "Incomplete archive: $name" >&2
+        return 1
+    }
+    mv -T -n -- "$stage/unpacked/$name" "$destination"
+    [[ ! -e "$stage/unpacked/$name" ]] || {
+        echo "Destination already exists: $destination" >&2
+        return 1
+    }
+)
+
+set_java_tool_link() {
+    local target=$1 link=$2 previous owner previous_root
+    if [[ -L "$link" ]]; then
+        owner=$(stat -c '%u' -- "$link")
+        previous=$(readlink -- "$link")
+        if [[ "$owner" != 0 || ! "$previous" =~ ^/usr/share/(apache-maven-[0-9][0-9A-Za-z.-]*|gradle-[0-9][0-9A-Za-z.-]*)/bin/(mvn|gradle)$ ]]; then
+            echo "Unexpected existing tool link: $link" >&2
+            return 1
+        fi
+        previous_root=${previous%/bin/*}
+        validate_build_toolcache_stage "$HELPER_SCRIPTS" "$previous_root"
+        [[ -d "$previous_root" && ! -L "$previous_root" ]] || {
+            echo "Missing previous tool installation: $previous_root" >&2
+            return 1
+        }
+        ln -sfnT -- "$target" "$link"
+    elif [[ -e "$link" ]]; then
+        echo "Refusing to replace a non-symlink: $link" >&2
+        return 1
+    else
+        ln -s -- "$target" "$link"
+    fi
+}
+
 create_java_environment_variable() {
     local java_version=$1
     local default=$2
@@ -27,20 +94,34 @@ create_java_environment_variable() {
     if [[ ${default} == "True" ]]; then
         echo "Setting up JAVA_HOME variable to ${install_path_pattern}"
         set_etc_environment_variable "JAVA_HOME" "${install_path_pattern}"
+        export JAVA_HOME="$install_path_pattern"
         echo "Setting up default symlink"
         update-java-alternatives -s ${install_path_pattern}
     fi
 
     echo "Setting up JAVA_HOME_${java_version}_X64 variable to ${install_path_pattern}"
     set_etc_environment_variable "JAVA_HOME_${java_version}_X64" "${install_path_pattern}"
+    export "JAVA_HOME_${java_version}_X64=$install_path_pattern"
 }
 
 install_open_jdk() {
     local java_version=$1
 
+    if [[ ! "$java_version" =~ ^[0-9]+$ ]]; then
+        echo "Invalid Java version: $java_version" >&2
+        return 1
+    fi
+    java_version_path="/usr/lib/jvm/temurin-${java_version}-jdk-${java_arch}"
+    # Never repair or install over an untrusted existing JDK.
+    if [[ -e "$java_version_path" || -L "$java_version_path" ]]; then
+        validate_build_toolcache_stage "$HELPER_SCRIPTS" "$java_version_path"
+    elif [[ -e /usr/lib/jvm || -L /usr/lib/jvm ]]; then
+        validate_build_toolcache_stage "$HELPER_SCRIPTS" "$java_version_path"
+    fi
+
     # Install Java from PPA repositories.
     apt-get -y install temurin-${java_version}-jdk=\*
-    java_version_path="/usr/lib/jvm/temurin-${java_version}-jdk-${java_arch}"
+    validate_build_toolcache_stage "$HELPER_SCRIPTS" "$java_version_path"
 
     java_toolcache_path="${AGENT_TOOLSDIRECTORY}/Java_Temurin-Hotspot_jdk"
 
@@ -57,22 +138,30 @@ install_open_jdk() {
     [[ ${full_java_version} =~ ^[0-9]+- ]] && full_java_version=$(echo $full_java_version | sed -E 's/-/.0-/')
     [[ ${full_java_version} =~ ^[0-9]+\.[0-9]+- ]] && full_java_version=$(echo $full_java_version | sed -E 's/-/.0-/')
 
+    if [[ ! "$full_java_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+        echo "Invalid Java toolcache version: $full_java_version" >&2
+        return 1
+    fi
     java_toolcache_version_path="${java_toolcache_path}/${full_java_version}"
     echo "Java ${java_version} Toolcache Version Path: ${java_toolcache_version_path}"
     mkdir -p "${java_toolcache_version_path}"
 
     # Create a complete file
-    touch "${java_toolcache_version_path}/x64.complete"
-
     # Create symlink for Java
-    ln -s ${java_version_path} "${java_toolcache_version_path}/x64"
-
-    # add extra permissions to be able execute command without sudo
-    chmod -R 777 /usr/lib/jvm
+    if [[ -L "$java_toolcache_version_path/x64" ]]; then
+        if [[ $(readlink -- "$java_toolcache_version_path/x64") != "$java_version_path" ]]; then
+            echo "Unexpected Java toolcache link: $java_toolcache_version_path/x64" >&2
+            return 1
+        fi
+    else
+        ln -s -- "$java_version_path" "$java_toolcache_version_path/x64"
+    fi
+    touch "${java_toolcache_version_path}/x64.complete"
 }
 
 # Add Adoptium PPA
 # apt-key is deprecated, dearmor and add manually
+validate_download_path /usr/share/keyrings/adoptium.gpg
 wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor > /usr/share/keyrings/adoptium.gpg
 echo "deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb/ $(lsb_release -cs) main" > /etc/apt/sources.list.d/adoptium.list
 
@@ -112,7 +201,7 @@ else
   mavenLatest="$mavenVersion"
 fi
 
-if [ -z "$mavenLatest" ]; then
+if [[ ! "$mavenLatest" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
   echo "Failed to resolve Maven version from '$mavenVersion'"
   exit 1
 fi
@@ -120,17 +209,8 @@ fi
 mavenPrimaryUrl="https://archive.apache.org/dist/maven/maven-${mavenLatest%%.*}/${mavenLatest}/binaries/apache-maven-${mavenLatest}-bin.zip"
 mavenFallbackUrl="https://dlcdn.apache.org/maven/maven-${mavenLatest%%.*}/${mavenLatest}/binaries/apache-maven-${mavenLatest}-bin.zip"
 
-if ! maven_archive_path=$(
-    download_with_retry "$mavenPrimaryUrl"
-); then
-    echo "Primary Maven download failed, trying fallback URL..." >&2
-    maven_archive_path=$(
-        download_with_retry "$mavenFallbackUrl"
-    )
-fi
-
-unzip -qq -d /usr/share "$maven_archive_path"
-ln -s /usr/share/apache-maven-${mavenLatest}/bin/mvn /usr/bin/mvn
+install_java_archive "apache-maven-$mavenLatest" bin/mvn "$mavenPrimaryUrl" "$mavenFallbackUrl"
+set_java_tool_link "/usr/share/apache-maven-$mavenLatest/bin/mvn" /usr/bin/mvn
 
 
 # Install Gradle
@@ -141,12 +221,13 @@ gradleLatestVersion=$(echo ${gradleJson} | jq -r '.[] | select(.version | contai
 gradleDownloadUrl=$(echo ${gradleJson} | jq -r ".[] | select(.version==\"$gradleLatestVersion\") | .downloadUrl")
 echo "gradleUrl=${gradleDownloadUrl}"
 echo "gradleVersion=${gradleLatestVersion}"
-gradle_archive_path=$(download_with_retry "$gradleDownloadUrl")
-unzip -qq -d /usr/share "$gradle_archive_path"
-ln -s /usr/share/gradle-"${gradleLatestVersion}"/bin/gradle /usr/bin/gradle
-gradle_home_dir=$(find /usr/share -depth -maxdepth 1 -name "gradle*")
-
-set_etc_environment_variable "GRADLE_HOME" "${gradle_home_dir}"
+if [[ ! "$gradleLatestVersion" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$ ]]; then
+    echo "Invalid Gradle version: $gradleLatestVersion" >&2
+    exit 1
+fi
+install_java_archive "gradle-$gradleLatestVersion" bin/gradle "$gradleDownloadUrl"
+set_java_tool_link "/usr/share/gradle-$gradleLatestVersion/bin/gradle" /usr/bin/gradle
+set_etc_environment_variable "GRADLE_HOME" "/usr/share/gradle-$gradleLatestVersion"
 
 # Delete java repositories and keys
 rm -f /etc/apt/sources.list.d/adoptium.list
@@ -154,5 +235,6 @@ rm -f /etc/apt/sources.list.d/zulu.list
 rm -f /usr/share/keyrings/adoptium.gpg
 rm -f /usr/share/keyrings/zulu.gpg
 
-reload_etc_environment
+export JAVA_HOME="/usr/lib/jvm/temurin-$defaultVersion-jdk-$java_arch"
+export GRADLE_HOME="/usr/share/gradle-$gradleLatestVersion"
 invoke_tests "Java"

@@ -22,9 +22,6 @@ Import-Module (Join-Path $PSScriptRoot "SoftwareReport.Rust.psm1") -DisableNameC
 Import-Module (Join-Path $PSScriptRoot "SoftwareReport.Tools.psm1") -DisableNameChecking
 Import-Module (Join-Path $PSScriptRoot "SoftwareReport.WebServers.psm1") -DisableNameChecking
 
-# Restore file owner in user profile
-sudo chown -R ${env:USER}: $env:HOME
-
 # Software report
 $softwareReport = [SoftwareReport]::new("Ubuntu $(Get-OSVersionShort)")
 $softwareReport.Root.AddToolVersion("OS Version:", $(Get-OSVersionFull))
