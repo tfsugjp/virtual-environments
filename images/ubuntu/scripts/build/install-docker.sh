@@ -69,9 +69,11 @@ for plugin in $plugins; do
     install "$binary_path" "/usr/libexec/docker/cli-plugins/docker-$plugin"
 done
 
-# docker from official repo introduced different GID generation: https://github.com/actions/runner-images/issues/8157
-gid=$(cut -d ":" -f 3 /etc/group | grep "^1..$" | sort -n | tail -n 1 | awk '{ print $1+1 }')
-groupmod -g "$gid" docker
+# Preserve the Docker group ID across reruns so existing sockets and runner
+# processes retain their group permissions.
+if ! getent group docker >/dev/null; then
+    groupadd --system docker
+fi
 
 # Create systemd-tmpfiles configuration for Docker
 cat <<EOF | sudo tee /etc/tmpfiles.d/docker.conf

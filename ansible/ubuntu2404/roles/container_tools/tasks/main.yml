@@ -65,9 +65,42 @@
     - not ansible_check_mode
     - docker_service_name | length == 0
 
+- name: Inspect the Docker socket
+  ansible.builtin.stat:
+    path: /var/run/docker.sock
+    follow: true
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: _docker_socket
+  become: true
+  when: not ansible_check_mode
+
+- name: Require a Docker socket before changing its permissions
+  ansible.builtin.assert:
+    that:
+      - _docker_socket.stat.issock | default(false)
+    fail_msg: The Docker daemon did not create the expected Unix socket.
+  when: not ansible_check_mode
+
+- name: Ensure the Docker socket is accessible to the Docker group
+  ansible.builtin.file:
+    path: /var/run/docker.sock
+    state: file
+    group: docker
+    mode: '0660'
+  become: true
+  when: not ansible_check_mode
+
 - name: Verify Docker installation
   ansible.builtin.command: docker --version
   register: docker_version_check
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Verify the Docker daemon is available
+  ansible.builtin.command: docker info
+  become: true
   changed_when: false
   when: not ansible_check_mode
 
