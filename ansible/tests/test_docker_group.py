@@ -10,13 +10,30 @@ import subprocess
 import tempfile
 import unittest
 
+try:
+    import yaml
+    from jinja2 import Environment, StrictUndefined
+except ImportError:
+    yaml = None
+
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = ROOT / "images/ubuntu/scripts/build/install-docker.sh"
 ROLE = ROOT / "ansible/ubuntu2404/roles/container_tools/tasks/main.yml"
+DEFAULTS = ROOT / "ansible/ubuntu2404/roles/container_tools/defaults/main.yml"
+HANDLERS = ROOT / "ansible/ubuntu2404/roles/container_tools/handlers/main.yml"
 
 
 class DockerGroupConfiguration(unittest.TestCase):
+    @staticmethod
+    def task(contents, name):
+        match = re.search(
+            rf"(?ms)^- name: {re.escape(name)}\n(.*?)(?=^- name:|\Z)", contents
+        )
+        if not match:
+            raise AssertionError(f"Missing task: {name}")
+        return match[1]
+
     def test_both_playbooks_use_the_shared_role(self):
         for release in ("ubuntu2404", "ubuntu2604"):
             with self.subTest(release=release):
@@ -59,6 +76,126 @@ class DockerGroupConfiguration(unittest.TestCase):
         self.assertIn("mode: '0660'", permission)
         self.assertLess(tasks.index(inspect), tasks.index(require))
         self.assertLess(tasks.index(require), tasks.index(permission))
+
+    def test_runner_membership_is_persisted_only_for_existing_accounts(self):
+        tasks = ROLE.read_text(encoding="utf-8")
+        lookup = self.task(tasks, "Look up the GitHub Actions runner account")
+        self.assertIn("ansible.builtin.getent:", lookup)
+        self.assertIn("database: passwd", lookup)
+        self.assertIn("key: gha-runner", lookup)
+        self.assertIn("fail_key: false", lookup)
+        for name in (
+            "Add the existing runner to the Docker group with restart notifications",
+            "Add the existing runner to the Docker group without restarting services",
+        ):
+            with self.subTest(name=name):
+                task = self.task(tasks, name)
+                self.assertIn("ansible.builtin.user:", task)
+                self.assertIn("name: gha-runner", task)
+                self.assertIn("groups: docker", task)
+                self.assertIn("append: true", task)
+                self.assertIn("ansible_facts.getent_passwd.get('gha-runner', none) is not none", task)
+        warning = self.task(tasks, "Warn when the GitHub Actions runner account is absent")
+        self.assertIn("is none", warning)
+        self.assertIn("ansible.builtin.debug:", warning)
+
+    def test_restarts_require_opt_in_and_an_installed_concrete_runner_unit(self):
+        tasks = ROLE.read_text(encoding="utf-8")
+        defaults = DEFAULTS.read_text(encoding="utf-8")
+        handlers = HANDLERS.read_text(encoding="utf-8")
+        self.assertIn("container_tools_restart_services: false", defaults)
+        self.assertIn('container_tools_runner_service_name: ""', defaults)
+        gate = self.task(tasks, "Check whether runner service restarts are authorized")
+        self.assertIn("container_tools_restart_services | bool", gate)
+        self.assertIn("is match(", gate)
+        self.assertIn("actions[.]runner[.]", gate)
+        self.assertIn("is search('@[.]service$')", gate)
+        self.assertIn("in (ansible_facts.services | default({}))", gate)
+        notified = self.task(tasks, "Add the existing runner to the Docker group with restart notifications")
+        quiet = self.task(tasks, "Add the existing runner to the Docker group without restarting services")
+        self.assertIn("notify: Restart Docker and GitHub Actions runner after group changes", notified)
+        self.assertIn("_docker_runner_restart_allowed | bool", notified)
+        self.assertNotIn("notify:", quiet)
+        self.assertIn("not (_docker_runner_restart_allowed | bool)", quiet)
+        self.assertIn("Warn when runner service restarts are not authorized", tasks)
+        unchanged = self.task(tasks, "Warn when existing membership does not schedule a restart")
+        self.assertIn("_docker_runner_group_with_restart is not skipped", unchanged)
+        self.assertIn("not (_docker_runner_group_with_restart.changed | default(false))", unchanged)
+        self.assertIn("manually", unchanged)
+        docker = self.task(handlers, "Restart Docker after runner group changes")
+        runner = self.task(handlers, "Restart GitHub Actions runner after Docker group changes")
+        for handler in (docker, runner):
+            self.assertIn("ansible.builtin.systemd:", handler)
+            self.assertIn("state: restarted", handler)
+            self.assertIn("listen: Restart Docker and GitHub Actions runner after group changes", handler)
+        self.assertIn("name: docker.service", docker)
+        self.assertIn('name: "{{ container_tools_runner_service_name }}"', runner)
+        self.assertLess(handlers.index(docker), handlers.index(runner))
+
+
+@unittest.skipIf(yaml is None, "PyYAML and Jinja2 are required")
+class DockerRunnerConditions(unittest.TestCase):
+    def test_membership_and_notification_conditions(self):
+        tasks = yaml.safe_load(ROLE.read_text(encoding="utf-8"))
+        by_name = {task["name"]: task for task in tasks}
+        gate = by_name["Check whether runner service restarts are authorized"]
+        notify = by_name["Add the existing runner to the Docker group with restart notifications"]
+        quiet = by_name["Add the existing runner to the Docker group without restarting services"]
+        warn_missing = by_name["Warn when the GitHub Actions runner account is absent"]
+        warn_restart = by_name["Warn when runner service restarts are not authorized"]
+        warn_unchanged = by_name["Warn when existing membership does not schedule a restart"]
+        engine = Environment(undefined=StrictUndefined)
+        engine.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None
+        engine.tests["search"] = lambda value, pattern: re.search(pattern, value) is not None
+        engine.tests["skipped"] = lambda value: value.get("skipped", False)
+        engine.filters["bool"] = bool
+
+        def condition(expression, variables):
+            return bool(engine.compile_expression(expression)(**variables))
+
+        def selected(task, variables):
+            conditions = task.get("when", [])
+            if isinstance(conditions, str):
+                conditions = [conditions]
+            return all(condition(expression, variables) for expression in conditions)
+
+        service = "actions.runner.example-repo.agent.service"
+        template = "actions.runner.example@.service"
+        cases = (
+            (True, True, service, True, True, False, False),
+            (True, False, service, True, False, True, True),
+            (False, True, service, True, False, False, False),
+            (True, True, "actions.runner.*.service", True, False, True, True),
+            (True, True, "actions.runner.missing.service", True, False, True, True),
+            (True, True, template, True, False, True, True),
+            (True, True, service, False, True, False, False),
+        )
+        for exists, opt_in, unit, changed, expect_notify, expect_quiet, expect_warning in cases:
+            with self.subTest(exists=exists, opt_in=opt_in, unit=unit, changed=changed):
+                variables = {
+                    "ansible_check_mode": False,
+                    "ansible_facts": {
+                        "getent_passwd": {"gha-runner": ["x", "1001"] if exists else None},
+                        "services": {service: {}, template: {}},
+                    },
+                    "container_tools_restart_services": opt_in,
+                    "container_tools_runner_service_name": unit,
+                }
+                rendered = engine.from_string(
+                    gate["ansible.builtin.set_fact"]["_docker_runner_restart_allowed"]
+                ).render(**variables)
+                variables["_docker_runner_restart_allowed"] = rendered.strip() == "True"
+                self.assertEqual(selected(notify, variables), expect_notify)
+                self.assertEqual(selected(quiet, variables), expect_quiet)
+                variables["_docker_runner_group_with_restart"] = {
+                    "changed": expect_notify and changed, "skipped": not expect_notify
+                }
+                variables["_docker_runner_group_without_restart"] = {
+                    "changed": expect_quiet and changed
+                }
+                self.assertEqual(selected(warn_missing, variables), not exists)
+                self.assertEqual(selected(warn_restart, variables), expect_warning)
+                self.assertEqual(selected(warn_unchanged, variables), expect_notify and not changed)
 
 
 @unittest.skipUnless(shutil.which("bash"), "Bash is unavailable")

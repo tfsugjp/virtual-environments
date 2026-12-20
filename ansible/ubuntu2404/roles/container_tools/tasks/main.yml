@@ -92,6 +92,81 @@
   become: true
   when: not ansible_check_mode
 
+- name: Look up the GitHub Actions runner account
+  ansible.builtin.getent:
+    database: passwd
+    key: gha-runner
+    fail_key: false
+  when: not ansible_check_mode
+
+- name: Check whether runner service restarts are authorized
+  ansible.builtin.set_fact:
+    _docker_runner_restart_allowed: >-
+      {{
+        (container_tools_restart_services | bool)
+        and (container_tools_runner_service_name is match('^actions[.]runner[.][A-Za-z0-9_.:@-]+[.]service$'))
+        and not (container_tools_runner_service_name is search('@[.]service$'))
+        and (container_tools_runner_service_name in (ansible_facts.services | default({})))
+      }}
+  when: not ansible_check_mode
+
+- name: Add the existing runner to the Docker group with restart notifications
+  ansible.builtin.user:
+    name: gha-runner
+    groups: docker
+    append: true
+    state: present
+  become: true
+  notify: Restart Docker and GitHub Actions runner after group changes
+  register: _docker_runner_group_with_restart
+  when:
+    - not ansible_check_mode
+    - ansible_facts.getent_passwd.get('gha-runner', none) is not none
+    - _docker_runner_restart_allowed | bool
+
+- name: Add the existing runner to the Docker group without restarting services
+  ansible.builtin.user:
+    name: gha-runner
+    groups: docker
+    append: true
+    state: present
+  become: true
+  register: _docker_runner_group_without_restart
+  when:
+    - not ansible_check_mode
+    - ansible_facts.getent_passwd.get('gha-runner', none) is not none
+    - not (_docker_runner_restart_allowed | bool)
+
+- name: Warn when the GitHub Actions runner account is absent
+  ansible.builtin.debug:
+    msg: The gha-runner account does not exist. Docker group membership was not changed.
+  when:
+    - not ansible_check_mode
+    - ansible_facts.getent_passwd.get('gha-runner', none) is none
+
+- name: Warn when runner service restarts are not authorized
+  ansible.builtin.debug:
+    msg: >-
+      Docker and runner services were not notified. Restart them when safe to apply
+      the group change, or set container_tools_restart_services to true and provide
+      the exact installed actions.runner service in container_tools_runner_service_name.
+  when:
+    - not ansible_check_mode
+    - not (_docker_runner_restart_allowed | bool)
+    - (container_tools_restart_services | bool) or (_docker_runner_group_without_restart.changed | default(false))
+
+- name: Warn when existing membership does not schedule a restart
+  ansible.builtin.debug:
+    msg: >-
+      Docker group membership was already present, so no restart was scheduled.
+      If it was added earlier without restarting, restart Docker and the runner
+      manually during a safe maintenance window to refresh the runner's groups.
+  when:
+    - not ansible_check_mode
+    - _docker_runner_restart_allowed | bool
+    - _docker_runner_group_with_restart is not skipped
+    - not (_docker_runner_group_with_restart.changed | default(false))
+
 - name: Verify Docker installation
   ansible.builtin.command: docker --version
   register: docker_version_check
