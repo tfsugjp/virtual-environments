@@ -35,6 +35,8 @@
 
 - name: Run cleanup
   ansible.builtin.shell: "{{ installer_script_folder }}/cleanup.sh"
+  environment:
+    TMPDIR: /var/tmp
   become: true
   register: cleanup_result
   changed_when: cleanup_result.rc == 0

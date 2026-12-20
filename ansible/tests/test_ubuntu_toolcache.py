@@ -13,13 +13,22 @@ def read_yaml(path):
     return yaml.safe_load(path.read_text())
 
 
-def nested_tasks(tasks):
-    """Include tasks inside blocks, rescue and always sections."""
+def iter_tasks(tasks):
     for task in tasks:
         yield task
         for section in ("block", "rescue", "always"):
-            if section in task:
-                yield from nested_tasks(task[section])
+            yield from iter_tasks(task.get(section, []))
+
+
+def task_command_text(task):
+    parts = [str(task.get("loop", ""))]
+    for action in ("ansible.builtin.shell", "ansible.builtin.command"):
+        command = task.get(action, "")
+        if isinstance(command, dict):
+            parts.extend((str(command.get("cmd", "")), str(command.get("argv", ""))))
+        else:
+            parts.append(str(command))
+    return " ".join(parts)
 
 
 class UbuntuToolcache(unittest.TestCase):
@@ -67,14 +76,12 @@ class UbuntuToolcache(unittest.TestCase):
             tasks = read_yaml(ROLES / path)
             protected_environments = [
                 task["ansible.builtin.set_fact"]["_validation_build_environment"]
-                for task in nested_tasks(tasks)
+                for task in iter_tasks(tasks)
                 if "_validation_build_environment" in task.get("ansible.builtin.set_fact", {})
             ]
             found = set()
-            for task in nested_tasks(tasks):
-                command = str(task.get("ansible.builtin.shell", ""))
-                command += str(task.get("ansible.builtin.command", ""))
-                command += str(task.get("loop", ""))
+            for task in iter_tasks(tasks):
+                command = task_command_text(task)
                 matches = {name for name in names if name in command}
                 if matches:
                     with self.subTest(path=path, scripts=sorted(matches)):

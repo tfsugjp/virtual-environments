@@ -196,18 +196,16 @@
     path: "{{ image_folder }}/software-report.md"
   register: report_md_check
   failed_when: false
-  when: not report_md_check.stat.exists or not report_json_check.stat.exists
 
 - name: Re-check JSON report exists after normalization
   ansible.builtin.stat:
     path: "{{ image_folder }}/software-report.json"
   register: report_json_check
   failed_when: false
-  when: not report_md_check.stat.exists or not report_json_check.stat.exists
 
 - name: List image folder when report is missing
   ansible.builtin.shell: |
-    set -euo pipefail
+    set -eu
     ls -la "{{ image_folder }}" 2>&1
     echo
     echo "---"
