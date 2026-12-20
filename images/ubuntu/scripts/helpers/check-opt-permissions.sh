@@ -10,7 +10,7 @@ validate_opt_directory() {
         echo "Refusing to use a missing or linked system tools directory: $directory" >&2
         return 1
     fi
-    attributes=$(stat -c '%u %a' -- "$directory") || return 1
+    attributes=$(/usr/bin/stat -c '%u %a' -- "$directory") || return 1
     read -r owner mode <<< "$attributes"
     if [[ "$owner" != 0 || ! "$mode" =~ ^[0-7]+$ ]]; then
         echo "System tools directory must be owned by root: $directory" >&2
@@ -22,6 +22,17 @@ validate_opt_directory() {
     fi
 }
 
+validate_system_directories() {
+    validate_opt_directory /opt &&
+        validate_opt_directory /usr &&
+        validate_opt_directory /usr/share &&
+        validate_opt_directory /usr/bin &&
+        validate_opt_directory /usr/sbin &&
+        validate_opt_directory /usr/local &&
+        validate_opt_directory /usr/local/bin &&
+        validate_opt_directory /usr/local/sbin
+}
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-    validate_opt_directory /opt
+    validate_system_directories
 fi

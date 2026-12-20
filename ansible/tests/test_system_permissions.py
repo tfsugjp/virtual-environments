@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -27,146 +26,28 @@ class SystemPermissions(unittest.TestCase):
             text=True, capture_output=True, env={**os.environ, **(env or {})},
         )
 
-    def apply_permissions(self, cache):
-        return self.run_function(
-            'apply_toolcache_permissions "$1" "$2" "$3"',
-            cache, os.getuid(), os.getgid(),
-        )
-
     def make_stage(self, path, content="original"):
         path.mkdir(parents=True)
         for name in ("cleanup-logs.sh", "environment-variables.sh", "systemd-linger.sh"):
             (path / name).write_text(content)
 
     def stage(self, source, destination):
-        # Never run chown as root against fixture paths, even when tests run as root.
-        return self.run_function(
-            'chown() { return 0; }; export -f chown; stage_post_generation "$1" "$2"',
-            source, destination,
-            env={"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"]},
-        )
-
-    def fake_chown(self):
-        bindir = self.root / "bin"
-        bindir.mkdir()
-        path = bindir / "chown"
-        path.write_text("#!/bin/sh\nexit 0\n")
-        path.chmod(0o755)
-
-    def test_toolcache_preserves_symlinks_and_executable_bits(self):
-        cache = self.root / "cache"
-        ruby = cache / "Ruby" / "3.4"
-        ruby.mkdir(parents=True)
-        executable = ruby / "ruby"
-        executable.write_text("binary")
-        executable.chmod(0o4757)
-        data = ruby / "data"
-        data.write_text("data")
-        data.chmod(0o666)
-        outside = self.root / "outside"
-        outside.write_text("outside")
-        outside.chmod(0o600)
-        (ruby / "external").symlink_to(outside)
-        (cache / "external-directory").symlink_to(self.root, target_is_directory=True)
-        result = self.apply_permissions(cache)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(stat.S_IMODE(executable.stat().st_mode), 0o775)
-        self.assertEqual(stat.S_IMODE(data.stat().st_mode), 0o664)
-        self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(ruby.stat().st_mode) & 0o1030, 0o1030)
-        if sys.platform.startswith("linux"):
-            self.assertEqual(stat.S_IMODE(ruby.stat().st_mode) & 0o2000, 0o2000)
-            self.assertEqual(stat.S_IMODE(cache.stat().st_mode) & 0o2030, 0o2030)
-        second = self.apply_permissions(cache)
-        self.assertEqual(second.returncode, 0, second.stderr)
-
-    def test_internal_hardlinks_are_allowed(self):
-        cache = self.root / "cache"
-        cache.mkdir()
-        first = cache / "first"
-        first.write_text("value")
-        first.chmod(0o666)
-        os.link(first, cache / "second")
-        result = self.apply_permissions(cache)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(stat.S_IMODE(first.stat().st_mode), 0o664)
-
-    def test_external_hardlinks_are_rejected_before_changes(self):
-        cache = self.root / "cache"
-        cache.mkdir()
-        outside = self.root / "outside"
-        outside.write_text("value")
-        outside.chmod(0o666)
-        os.link(outside, cache / "link")
-        before = stat.S_IMODE(cache.stat().st_mode)
-        result = self.apply_permissions(cache)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("hard links", result.stderr)
-        self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o666)
-        self.assertEqual(stat.S_IMODE(cache.stat().st_mode), before)
-
-    def test_cache_must_not_be_a_symlink_or_file(self):
-        real = self.root / "real"
-        real.mkdir()
-        link = self.root / "link"
-        link.symlink_to(real, target_is_directory=True)
-        self.assertNotEqual(self.apply_permissions(link).returncode, 0)
-        file = self.root / "file"
-        file.write_text("value")
-        self.assertNotEqual(self.apply_permissions(file).returncode, 0)
-
-    def test_extended_access_and_default_acls_are_rejected_before_changes(self):
-        cache = self.root / "cache"
-        cache.mkdir()
-        data = cache / "data"
-        data.write_text("data")
-        script = SCRIPT.read_text().split("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n", 1)[0]
-        # Inject Linux xattr results so this check also runs on non-Linux hosts.
-        harness = """
-import os, sys
-target, cache, attribute, code = sys.argv[1:]
-inode = os.stat(target).st_ino
-os.listxattr = lambda fd: [attribute] if os.fstat(fd).st_ino == inode else []
-sys.platform = "linux"
-sys.argv = ["-", cache, str(os.getuid()), str(os.getgid())]
-exec(compile(code, "toolcache-permissions", "exec"))
+        # Intercept find's chown without relying on platform-specific exec PATH
+        # handling. All other find operations still inspect the real fixture.
+        shell = r"""
+find() {
+    local argument
+    for argument in "$@"; do
+        [[ "$argument" != chown ]] || return 0
+    done
+    command find "$@"
+}
+chown() { return 0; }
+stage_post_generation "$1" "$2"
 """
-        original = stat.S_IMODE(data.stat().st_mode)
-        for target, attribute in ((cache, "system.posix_acl_default"),
-                                  (data, "system.posix_acl_access")):
-            with self.subTest(attribute=attribute):
-                result = subprocess.run(
-                    [sys.executable, "-c", harness, str(target), str(cache), attribute, script],
-                    text=True, capture_output=True,
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Extended ACL", result.stderr)
-                self.assertEqual(stat.S_IMODE(data.stat().st_mode), original)
-
-    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "setxattr"),
-                         "Linux POSIX ACLs are required")
-    def test_real_posix_acls_are_rejected(self):
-        cache = self.root / "cache"
-        cache.mkdir()
-        data = cache / "data"
-        data.write_text("data")
-        undefined = 0xffffffff
-        entries = [(1, 7, undefined), (2, 4, 12345), (4, 5, undefined),
-                   (16, 5, undefined), (32, 0, undefined)]
-        acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
-        for target, name in ((cache, "system.posix_acl_default"), (data, "system.posix_acl_access")):
-            with self.subTest(name=name):
-                try:
-                    os.setxattr(target, name, acl)
-                except OSError as error:
-                    self.skipTest(f"Filesystem does not support POSIX ACLs: {error}")
-                result = self.apply_permissions(cache)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Extended ACL", result.stderr)
-                os.removexattr(target, name)
+        return self.run_function(shell, source, destination)
 
     def test_stage_moves_then_reuses_and_updates_destination(self):
-        self.fake_chown()
         source, dest = self.root / "source", self.root / "dest"
         self.make_stage(source)
         first = self.stage(source, dest)
@@ -181,7 +62,6 @@ exec(compile(code, "toolcache-permissions", "exec"))
         self.assertEqual((dest / "cleanup-logs.sh").read_text(), "updated")
 
     def test_stage_rejects_missing_and_unsafe_destinations(self):
-        self.fake_chown()
         source, dest = self.root / "source", self.root / "dest"
         self.assertNotEqual(self.stage(source, dest).returncode, 0)
         self.make_stage(source)
@@ -195,6 +75,7 @@ exec(compile(code, "toolcache-permissions", "exec"))
     def test_protected_paths_reject_writable_directories(self):
         directory = self.root / "protected"
         directory.mkdir()
+        directory.chmod(0o755)
         check = lambda: self.run_function('validate_protected_directory "$1"', directory)
         self.assertEqual(check().returncode, 0)
         directory.chmod(0o775)
@@ -206,7 +87,12 @@ exec(compile(code, "toolcache-permissions", "exec"))
         directory = self.root / "opt"
         directory.mkdir(mode=0o755)
         directory.chmod(0o755)
-        # Stub the owner lookup so the test does not need root privileges.
+        # Redirect the absolute stat command in a fixture copy so owner
+        # lookups can be tested without root or GNU stat on the host.
+        helper = self.root / "check-opt-permissions.sh"
+        content = OPT_CHECK.read_text()
+        self.assertEqual(content.count("/usr/bin/stat -c"), 1)
+        helper.write_text(content.replace("/usr/bin/stat -c", "stat -c"))
         check = r"""
 stat() {
     /usr/bin/python3 -c 'import os, stat, sys; print(sys.argv[2], format(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode), "o"))' "${@: -1}" "$MOCK_OWNER"
@@ -217,7 +103,7 @@ validate_opt_directory "$2"
 
         def run(path, owner="0"):
             return subprocess.run(
-                ["bash", "-c", check, "--", str(OPT_CHECK), str(path)],
+                ["bash", "-c", check, "--", str(helper), str(path)],
                 env={**os.environ, "MOCK_OWNER": owner}, text=True, capture_output=True,
             )
 
@@ -239,14 +125,16 @@ validate_opt_directory "$2"
     def test_opt_preflight_precedes_system_changes(self):
         script = ENVIRONMENT_SCRIPT.read_text()
         source = script.index('source "$HELPER_SCRIPTS/check-opt-permissions.sh"')
-        check = script.index("validate_opt_directory /opt || exit 1")
+        check = script.index("validate_system_directories || exit 1")
         self.assertLess(source, check)
         self.assertLess(check, script.index("source $HELPER_SCRIPTS/os.sh"))
-        self.assertLess(check, script.index('mkdir -p -m 0755 "$AGENT_TOOLSDIRECTORY"'))
+        self.assertLess(check, script.index('prepare_build_toolcache "$HELPER_SCRIPTS"'))
+        self.assertLess(check, script.index('set_etc_environment_variable "ImageVersion"'))
         self.assertNotIn("validate_opt_directory() {", script)
         helper = OPT_CHECK.read_text()
         self.assertEqual(helper.count("validate_opt_directory() {"), 1)
-        self.assertIn("validate_opt_directory /opt", helper)
+        for path in ("/opt", "/usr", "/usr/share"):
+            self.assertIn("validate_opt_directory " + path, helper)
         for command in ("chmod ", "chown ", "mkdir ", "rm ", "touch "):
             self.assertNotIn(command, helper)
         path = ROOT / "ansible/ubuntu2404/roles/system_base/tasks/main.yml"
@@ -326,33 +214,40 @@ ensure_needrestart_setting "$1"
         self.assertNotEqual(ensure(regular).returncode, 0)
         self.assertEqual(regular.read_text(), "unchanged")
 
-    def test_packer_upload_directory_is_private_to_build_user(self):
+    def test_packer_upload_is_private_and_staged_before_use(self):
         for release in ("24_04", "26_04"):
             for arch in ("", "-arm64"):
                 with self.subTest(release=release, arch=arch):
                     path = ROOT / f"images/ubuntu/templates/build.ubuntu-{release}{arch}.pkr.hcl"
                     content = path.read_text()
-                    initial = content.split('provisioner "file"', 1)[0]
-                    inline = next(line for line in initial.splitlines() if "inline" in line)
-                    self.assertIn("$SUDO_USER", inline)
-                    self.assertIn("test ! -L", inline)
-                    self.assertIn("install -d -m 0755", inline)
-                    self.assertIn("-o", inline)
-                    self.assertIn("-g root", inline)
-                    self.assertIn("${var.image_folder}", inline)
-                    self.assertNotIn("777", inline)
+                    upload = content.index('mkdir -m 0700 -- /var/tmp/runner-image-upload')
+                    files = content.index('provisioner "file"')
+                    stage = content.index('script          = "${path.root}/../scripts/helpers/stage-image-generation.py"')
+                    cleanup = content.index('rm -rf -- /var/tmp/runner-image-upload')
+                    self.assertLess(upload, files)
+                    self.assertLess(files, stage)
+                    self.assertLess(stage, cleanup)
+                    self.assertIn("sudo /usr/bin/python3 -I", content[files:stage])
+                    self.assertIn("${var.image_folder}", content[files:stage])
 
     def test_packer_checks_opt_before_any_provisioner(self):
         for release in ("24_04", "26_04"):
             for arch in ("", "-arm64"):
                 with self.subTest(release=release, arch=arch):
                     path = ROOT / f"images/ubuntu/templates/build.ubuntu-{release}{arch}.pkr.hcl"
-                    blocks = path.read_text().split('provisioner "', 2)
+                    blocks = path.read_text().split('provisioner "')
                     self.assertTrue(blocks[1].startswith('shell"'))
                     self.assertIn("scripts/helpers/check-opt-permissions.sh", blocks[1])
-                    self.assertIn("sudo sh -c", blocks[1])
+                    self.assertIn("sudo /usr/bin/bash", blocks[1])
                     self.assertNotIn("inline", blocks[1])
-                    self.assertIn("install -d -m 0755", blocks[2].split('provisioner "', 1)[0])
+                    self.assertTrue(blocks[2].startswith('shell"'))
+                    self.assertIn("scripts/helpers/check-build-toolcache.py", blocks[2])
+                    self.assertIn("--local-bin", blocks[2])
+                    self.assertTrue(blocks[3].startswith('shell"'))
+                    self.assertIn("scripts/helpers/check-build-toolcache.py", blocks[3])
+                    self.assertIn("/opt/hostedtoolcache", blocks[3])
+                    self.assertLess(path.read_text().index("check-build-toolcache.py"),
+                                    path.read_text().index('provisioner "file"'))
 
     def test_ansible_protected_image_directory_and_private_reports(self):
         roles = ROOT / "ansible/ubuntu2404/roles"
@@ -389,13 +284,19 @@ ensure_needrestart_setting "$1"
         content = path.read_text()
         inspect = content.index("- name: Inspect the Ruby version path without following links")
         reject = content.index("- name: Reject unsafe Ruby version paths", inspect)
-        create = content.index("- name: Create Ruby version directory", reject)
-        download = content.index("- name: Download Ruby toolcache archive", create)
+        marker = content.index("- name: Inspect the existing Ruby completion marker", reject)
+        create = content.index("- name: Create private Ruby staging directory", marker)
+        download = content.index("- name: Download Ruby archive to private staging", create)
+        verify = content.index("- name: Verify the extracted Ruby tree", download)
+        publish = content.index("- name: Publish the Ruby installation", verify)
         self.assertIn("follow: false", content[inspect:reject])
         self.assertIn("islnk", content[reject:create])
         self.assertIn("isdir", content[reject:create])
         self.assertIn("ansible.builtin.fail:", content[reject:create])
-        self.assertIn("follow: false", content[create:download])
+        self.assertIn("follow: false", content[reject:create])
+        self.assertIn("path: /opt", content[create:download])
+        self.assertIn("check-build-toolcache.py", content[verify:publish])
+        self.assertIn("/usr/bin/mv", content[publish:])
 
     def test_ruby_parents_are_inspected_in_order(self):
         roles = ROOT / "ansible/ubuntu2404/roles/development_tools/tasks"
@@ -415,14 +316,15 @@ ensure_needrestart_setting "$1"
         self.assertIn("isdir", content[ruby_check:create])
         self.assertIn("follow: false", content[create:].split("\n- name:", 1)[0])
         script = RUBY_SCRIPT.read_text()
+        prepare = script.index('prepare_build_toolcache "$HELPER_SCRIPTS"')
         cache_root = script.index('ensure_ruby_directory "$AGENT_TOOLSDIRECTORY"')
         ruby_root = script.index('ensure_ruby_directory "$ruby_path"', cache_root)
-        version = script.index('ensure_ruby_directory "$ruby_version_path"', ruby_root)
+        version = script.index('publish_build_toolcache_entry "$HELPER_SCRIPTS"', ruby_root)
+        self.assertLess(prepare, cache_root)
         self.assertLess(cache_root, ruby_root)
         self.assertLess(ruby_root, version)
 
     def test_stage_rejects_writable_existing_destination(self):
-        self.fake_chown()
         source, dest = self.root / "source", self.root / "dest"
         self.make_stage(source, "updated")
         self.make_stage(dest, "original")
@@ -434,7 +336,6 @@ ensure_needrestart_setting "$1"
         self.assertEqual((dest / "cleanup-logs.sh").read_text(), "original")
 
     def test_stage_rejects_links_and_incomplete_directories(self):
-        self.fake_chown()
         source, dest = self.root / "source", self.root / "dest"
         self.make_stage(source)
         outside = self.root / "outside"
@@ -449,7 +350,7 @@ ensure_needrestart_setting "$1"
         self.assertNotEqual(self.stage(source, dest).returncode, 0)
         self.assertFalse(dest.exists())
 
-    def group_result(self, members="", primary="", alias="", absent=""):
+    def group_result(self, members="", primary="", alias="", absent="", groups="1001 1002"):
         log = self.root / "usermod"
         stub = r"""
 getent() {
@@ -466,13 +367,13 @@ getent() {
         return 1
     fi
 }
-id() { printf '1001 1002\n'; }
+id() { printf '%s\n' "$GROUPS_RESULT"; }
 usermod() { printf '%s\n' "$*" >> "$LOG"; }
 configure_toolcache_group
 """
         result = self.run_function(stub, env={
             "MEMBERS": members, "PRIMARY": primary, "ALIAS": alias,
-            "ABSENT": absent, "LOG": str(log),
+            "ABSENT": absent, "LOG": str(log), "GROUPS_RESULT": groups,
         })
         return result, log
 
@@ -493,6 +394,160 @@ configure_toolcache_group
                 result, log = self.group_result(**args)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(log.exists())
+
+    def test_group_membership_is_not_reapplied(self):
+        result, log = self.group_result(members="gha-runner,agent", groups="1001 1234")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "1234")
+        self.assertFalse(log.exists())
+
+    def sync_user_result(self, *, entry="runner-toolcache-sync:x:998:1234::/nonexistent:/usr/sbin/nologin",
+                         groups="1234", aliases="", existing=True):
+        log = self.root / "useradd"
+        stub = r"""
+getent() {
+    case "$1:$2" in
+        group:runner-toolcache) printf 'runner-toolcache:x:1234:\n' ;;
+        passwd:runner-toolcache-sync)
+            [[ "$EXISTING" == yes || -f "$LOG" ]] || return 2
+            printf '%s\n' "$ENTRY" ;;
+        passwd:) printf 'root:x:0:0::/root:/bin/bash\n%s\n%s' "$ENTRY" "$ALIASES" ;;
+        *) return 1 ;;
+    esac
+}
+id() { printf '%s\n' "$GROUPS_RESULT"; }
+useradd() { printf '%s\n' "$*" > "$LOG"; }
+configure_toolcache_sync_user
+"""
+        result = self.run_function(stub, env={
+            "ENTRY": entry, "GROUPS_RESULT": groups, "ALIASES": aliases,
+            "EXISTING": "yes" if existing else "no", "LOG": str(log),
+        })
+        return result, log
+
+    def test_sync_account_is_dedicated_and_reused(self):
+        first, log = self.sync_user_result(existing=False)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(log.read_text().strip(), "--system --no-create-home --home-dir /nonexistent "
+                         "--shell /usr/sbin/nologin --gid runner-toolcache runner-toolcache-sync")
+        log.unlink()
+        second, log = self.sync_user_result()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertFalse(log.exists())
+
+    def test_sync_account_rejects_privileged_or_aliased_identity(self):
+        cases = (
+            {"entry": "runner-toolcache-sync:x:0:1234::/nonexistent:/usr/sbin/nologin"},
+            {"entry": "runner-toolcache-sync:x:1001:1234::/nonexistent:/usr/sbin/nologin"},
+            {"entry": "runner-toolcache-sync:x:998:0::/nonexistent:/usr/sbin/nologin"},
+            {"entry": "runner-toolcache-sync:x:998:1234::/home/sync:/usr/sbin/nologin"},
+            {"entry": "runner-toolcache-sync:x:998:1234::/nonexistent:/bin/bash"},
+            {"groups": "1234 27"},
+            {"aliases": "other:x:998:1001::/:/bin/bash\n"},
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                result, log = self.sync_user_result(**case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(log.exists())
+
+    def test_runner_cache_permissions_are_separate_and_sync_runs_unprivileged(self):
+        script = SCRIPT.read_text()
+        main = script.split('# Allow isolated tests to source the functions', 1)[1]
+        group = main.index('toolcache_gid=$(configure_toolcache_group)')
+        user = main.index('configure_toolcache_sync_user', group)
+        cache = main.index('prepare_runner_toolcache "$toolcache_gid"', user)
+        sync = main.index('/usr/sbin/runuser -u runner-toolcache-sync -- /usr/bin/python3', cache)
+        self.assertLess(group, user)
+        self.assertLess(user, cache)
+        self.assertLess(cache, sync)
+        self.assertIn('sync-runner-toolcache.py" /opt/hostedtoolcache /opt/runner-toolcache', main[sync:])
+        prepare = script.split('prepare_runner_toolcache() {', 1)[1].split('ensure_needrestart_setting() {', 1)[0]
+        self.assertIn('install -d -o root -g "$gid" -m 2770', prepare)
+        self.assertIn('os.lstat(path)', prepare)
+        self.assertIn('stat.S_IMODE(info.st_mode) != 0o2770', prepare)
+        self.assertIn('system.posix_acl_default', prepare)
+        self.assertNotIn('chmod', prepare)
+        self.assertNotIn('chown', prepare)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux POSIX ACL inspection is required")
+    def test_runner_cache_rejects_unsafe_existing_directory_without_modifying_it(self):
+        # Permit only this disposable path in the fixture's allowlist and
+        # simulate root ownership without changing the real helper.
+        cache = self.root / "runner-toolcache"
+        cache.mkdir()
+        cache.chmod(0o2770)
+        outside = self.root / "outside"
+        outside.write_text("unchanged")
+        (cache / "untrusted").symlink_to(outside)
+        fixture = self.root / "configure-system.sh"
+        script = SCRIPT.read_text()
+        self.assertEqual(script.count("/opt/runner-toolcache|"), 1)
+        script = script.replace("/opt/runner-toolcache|", '"$FIXTURE_CACHE"|', 1)
+        self.assertIn("info.st_uid != 0 or info.st_gid != gid", script)
+        script = script.replace("info.st_uid != 0 or info.st_gid != gid",
+                                f"info.st_uid != {os.getuid()} or info.st_gid != gid")
+        fixture.write_text(script)
+
+        def check(path):
+            return subprocess.run(
+                ["bash", "-c", 'source "$1"; prepare_runner_toolcache "$2" "$FIXTURE_CACHE"', "--",
+                 str(fixture), str(cache.stat().st_gid)],
+                text=True, capture_output=True, env={**os.environ, "FIXTURE_CACHE": str(path)},
+            )
+
+        self.assertEqual(check(cache).returncode, 0)
+        self.assertEqual(check(cache).returncode, 0)
+        cache.chmod(0o2777)
+        self.assertNotEqual(check(cache).returncode, 0)
+        self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o2777)
+        alias = self.root / "alias"
+        alias.symlink_to(cache, target_is_directory=True)
+        self.assertNotEqual(check(alias).returncode, 0)
+        self.assertTrue(alias.is_symlink())
+        self.assertEqual(outside.read_text(), "unchanged")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux stat and mv semantics are required")
+    def test_vcpkg_pointer_accepts_only_managed_snapshot_paths(self):
+        # Redirect all writes in this function to the fixture. Snapshot
+        # targets remain literal paths so the production validation is tested.
+        script = SCRIPT.read_text()
+        for original in ("pointer=/opt/runner-vcpkg-current",
+                         "mktemp -d /opt/.vcpkg-pointer.XXXXXXXX",
+                         '$(stat -c \'%u\' -- "$pointer") != 0'):
+            self.assertEqual(script.count(original), 1)
+        script = script.replace("pointer=/opt/runner-vcpkg-current", 'pointer="$FIXTURE_POINTER"')
+        script = script.replace("mktemp -d /opt/.vcpkg-pointer.XXXXXXXX",
+                                'mktemp -d "$FIXTURE_BASE/.vcpkg-pointer.XXXXXXXX"')
+        script = script.replace('$(stat -c \'%u\' -- "$pointer") != 0',
+                                f'$(stat -c \'%u\' -- "$pointer") != {os.getuid()}')
+        fixture = self.root / "configure-system.sh"
+        fixture.write_text(script)
+        pointer = self.root / "current"
+
+        def select(target):
+            return subprocess.run(
+                ["bash", "-c", 'source "$1"; set_runner_vcpkg_pointer "$2"', "--",
+                 str(fixture), target], text=True, capture_output=True,
+                env={**os.environ, "FIXTURE_BASE": str(self.root), "FIXTURE_POINTER": str(pointer)},
+            )
+
+        first = "/opt/runner-vcpkg/" + "a" * 64
+        second = "/opt/runner-vcpkg/" + "b" * 64
+        self.assertEqual(select(first).returncode, 0)
+        self.assertEqual(os.readlink(pointer), first)
+        self.assertEqual(select(first).returncode, 0)
+        self.assertEqual(select(second).returncode, 0)
+        self.assertEqual(os.readlink(pointer), second)
+        self.assertNotEqual(select("/opt/runner-vcpkg/../outside").returncode, 0)
+        pointer.unlink()
+        pointer.symlink_to(self.root / "outside")
+        self.assertNotEqual(select(first).returncode, 0)
+        pointer.unlink()
+        pointer.write_text("unmanaged")
+        self.assertNotEqual(select(first).returncode, 0)
+        self.assertEqual(pointer.read_text(), "unmanaged")
+        self.assertEqual(list(self.root.glob(".vcpkg-pointer.*")), [])
 
 
 if __name__ == "__main__":

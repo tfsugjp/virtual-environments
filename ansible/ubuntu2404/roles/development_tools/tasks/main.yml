@@ -7,42 +7,9 @@
     path: "{{ item }}"
     state: absent
   loop:
-    # AWS tools installers can prompt if these exist from a previous failed run.
-    - /tmp/aws
-    - /tmp/install
-    - /tmp/aws-sam-cli
-    - /tmp/aws-sam-cli-src
-    # AWS SAM CLI unzip can prompt if /tmp/dist exists from a previous run.
-    - /tmp/dist
-    - /tmp/installers/aws
-    - /tmp/installers/aws-sam-cli
     # kubectl installer can prompt (no /dev/tty) when overwriting keyring.
     - /etc/apt/keyrings/kubernetes-apt-keyring.gpg
     - /etc/apt/sources.list.d/kubernetes.list
-  become: true
-  tags: ['cloud', 'containers']
-
-- name: Make AWS CLI installer rerunnable (add --update)
-  ansible.builtin.replace:
-    path: "{{ installer_script_folder }}/install-aws-tools.sh"
-    regexp: '^(\s*/tmp/aws/install\b(?!.*--update).*)$'
-    replace: '\g<1> --update'
-  become: true
-  tags: ['cloud', 'containers']
-
-- name: Make AWS SAM CLI unzip non-interactive (avoid prompts on reruns)
-  ansible.builtin.replace:
-    path: "{{ installer_script_folder }}/install-aws-tools.sh"
-    regexp: '^(\s*)unzip\s+"\$aws_sam_cli_archive_path"\s+-d\s+/tmp\s*$'
-    replace: '\g<1>unzip -o "$aws_sam_cli_archive_path" -d /tmp'
-  become: true
-  tags: ['cloud', 'containers']
-
-- name: Make AWS SAM CLI installer rerunnable (add --update)
-  ansible.builtin.replace:
-    path: "{{ installer_script_folder }}/install-aws-tools.sh"
-    regexp: '^(\s*/tmp/install\b(?!.*--update).*)$'
-    replace: '\g<1> --update'
   become: true
   tags: ['cloud', 'containers']
 
@@ -177,22 +144,6 @@
   register: languages_1_result
   changed_when: languages_1_result.rc == 0
   tags: ['languages']
-
-- name: Make Haskell installer rerunnable (remove existing Stack binary)
-  ansible.builtin.file:
-    path: /usr/local/bin/stack
-    state: absent
-  become: true
-  when: not ansible_check_mode
-  tags: ['languages', 'haskell']
-
-- name: Make Haskell installer rerunnable (remove /etc/skel/.ghcup link)
-  ansible.builtin.file:
-    path: /etc/skel/.ghcup
-    state: absent
-  become: true
-  when: not ansible_check_mode
-  tags: ['languages', 'haskell']
 
 - name: Install Haskell (runner-images script)
   ansible.builtin.shell: "{{ installer_script_folder }}/install-haskell.sh"
@@ -330,14 +281,6 @@
   changed_when: web_tools_result.rc == 0
   tags: ['web', 'browsers']
 
-- name: Make vcpkg installer rerunnable (remove existing vcpkg directory)
-  ansible.builtin.file:
-    path: /usr/local/share/vcpkg
-    state: absent
-  become: true
-  when: not ansible_check_mode
-  tags: ['build_tools']
-
 - name: Install development tools (batch 7 - Build Tools)
   ansible.builtin.shell: "{{ item }}"
   loop:
@@ -353,14 +296,6 @@
   register: build_tools_result
   changed_when: build_tools_result.rc == 0
   tags: ['build_tools']
-
-- name: Make Android SDK installer rerunnable (remove existing cmdline-tools)
-  ansible.builtin.file:
-    path: /usr/local/lib/android/sdk/cmdline-tools
-    state: absent
-  become: true
-  when: not ansible_check_mode
-  tags: ['misc', 'android']
 
 - name: Install common APT packages
   ansible.builtin.apt:

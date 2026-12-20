@@ -1,5 +1,78 @@
 # validation role - Phase 8: Validation and reporting (execution)
 
+- name: Inspect the protected Android SDK
+  ansible.builtin.stat:
+    path: /usr/local/lib/android/sdk
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: _validation_android_sdk
+  become: true
+
+- name: Read the Android version settings without exposing other environment values
+  ansible.builtin.slurp:
+    src: /etc/environment
+  register: _validation_system_environment
+  become: true
+  no_log: true
+  when: _validation_android_sdk.stat.isdir | default(false)
+
+- name: Select Android version settings
+  ansible.builtin.set_fact:
+    _validation_ndk_lines: >-
+      {{ (_validation_system_environment.content | b64decode).splitlines()
+         | select('match', '^ANDROID_NDK(_LATEST_HOME)?=') | list }}
+    _validation_ndk_paths: {}
+  no_log: true
+  when: _validation_android_sdk.stat.isdir | default(false)
+
+- name: Require valid Android version settings
+  ansible.builtin.assert:
+    that:
+      - _validation_ndk_lines | length == 2
+      - >-
+        (_validation_ndk_lines | select('match',
+        '^ANDROID_NDK(_LATEST_HOME)?="?(/usr/local/lib/android/sdk|/opt/runner-android-sdk/[0-9a-f]{64})/ndk/[0-9]+([.][0-9]+)*"?$')
+        | list | length) == 2
+  no_log: true
+  when: _validation_android_sdk.stat.isdir | default(false)
+
+- name: Record validated Android version settings
+  ansible.builtin.set_fact:
+    _validation_ndk_paths: >-
+      {{ _validation_ndk_paths | combine({item.split('=', 1)[0]: item.split('=', 1)[1] | trim('"')}) }}
+  loop: "{{ _validation_ndk_lines | default([]) }}"
+  no_log: true
+
+- name: Require distinct Android version setting names
+  ansible.builtin.assert:
+    that:
+      - "'ANDROID_NDK' in _validation_ndk_paths"
+      - "'ANDROID_NDK_LATEST_HOME' in _validation_ndk_paths"
+  no_log: true
+  when: _validation_android_sdk.stat.isdir | default(false)
+
+- name: Set the protected validation environment
+  ansible.builtin.set_fact:
+    _validation_build_environment:
+      PATH: /usr/local/share/vcpkg:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+      AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
+      RUNNER_TOOL_CACHE: "{{ agent_tools_directory }}"
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_NDK: "{{ '/usr/local/lib/android/sdk/ndk/' ~ (_validation_ndk_paths.ANDROID_NDK | basename) if _validation_android_sdk.stat.isdir | default(false) else '' }}"
+      ANDROID_NDK_HOME: "{{ '/usr/local/lib/android/sdk/ndk/' ~ (_validation_ndk_paths.ANDROID_NDK | basename) if _validation_android_sdk.stat.isdir | default(false) else '' }}"
+      ANDROID_NDK_ROOT: "{{ '/usr/local/lib/android/sdk/ndk/' ~ (_validation_ndk_paths.ANDROID_NDK | basename) if _validation_android_sdk.stat.isdir | default(false) else '' }}"
+      ANDROID_NDK_LATEST_HOME: "{{ '/usr/local/lib/android/sdk/ndk/' ~ (_validation_ndk_paths.ANDROID_NDK_LATEST_HOME | basename) if _validation_android_sdk.stat.isdir | default(false) else '' }}"
+      VCPKG_ROOT: /usr/local/share/vcpkg
+      VCPKG_INSTALLATION_ROOT: /usr/local/share/vcpkg
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: /usr/local/share/vcpkg
+      ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE: /opt/actionarchivecache
+  no_log: true
+
 - name: Ensure image folder exists (validation)
   ansible.builtin.file:
     path: "{{ image_folder }}"
@@ -29,10 +102,11 @@
           - "{{ image_folder }}/SoftwareReport/Generate-SoftwareReport.ps1"
           - -OutputDirectory
           - "{{ _validation_output.path }}"
-      environment:
-        AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
-        IMAGE_VERSION: "{{ image_version }}"
-        INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
+      environment: >-
+        {{ _validation_build_environment | combine({
+          'IMAGE_VERSION': image_version,
+          'INSTALLER_SCRIPT_FOLDER': installer_script_folder
+        }) }}
       register: software_report_result
       changed_when: software_report_result.rc == 0
       failed_when: software_report_result.rc != 0
@@ -47,9 +121,8 @@
           - "{{ image_folder }}/tests/RunAll-Tests.ps1"
           - -OutputDirectory
           - "{{ _validation_output.path }}"
-      environment:
-        AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
-        INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
+      environment: >-
+        {{ _validation_build_environment | combine({'INSTALLER_SCRIPT_FOLDER': installer_script_folder}) }}
       register: test_results
       failed_when: test_results.rc != 0
 
@@ -199,19 +272,28 @@
 
 - name: Configure system settings
   ansible.builtin.shell: "{{ installer_script_folder }}/configure-system.sh"
-  environment:
-    HELPER_SCRIPT_FOLDER: "{{ helper_script_folder }}"
-    INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
-    IMAGE_FOLDER: "{{ image_folder }}"
+  environment: >-
+    {{ _validation_build_environment | combine({
+      'HELPER_SCRIPT_FOLDER': helper_script_folder,
+      'INSTALLER_SCRIPT_FOLDER': installer_script_folder,
+      'IMAGE_FOLDER': image_folder
+    }) }}
   become: true
   register: system_config_result
   changed_when: system_config_result.rc == 0
 
+- name: Configure the selected runner's runtime environment
+  ansible.builtin.include_tasks: runner_runtime_environment.yml
+  when:
+    - _runner_service_name | default('') | length > 0
+    - _runner_working_directory is defined
+    - _runner_environment is defined
+    - _runner_environment is not skipped
+
 - name: Post-build validation
   ansible.builtin.shell: "{{ installer_script_folder }}/post-build-validation.sh"
-  environment:
-    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
-    HELPER_SCRIPTS: "{{ helper_script_folder }}"
+  environment: >-
+    {{ _validation_build_environment | combine({'HELPER_SCRIPTS': helper_script_folder}) }}
   become: true
   register: validation_result
   failed_when: validation_result.rc != 0
