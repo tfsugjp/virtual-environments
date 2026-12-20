@@ -102,13 +102,42 @@ class SoftwareReportDifferenceCalculator {
     }
 
     hidden [void] CompareSimilarToolVersionsListNodes([ToolVersionsListNode] $PreviousReportNode, [ToolVersionsListNode] $CurrentReportNode, [String[]] $Headers) {
-        $previousReportMajorVersions = $PreviousReportNode.Versions | ForEach-Object { $PreviousReportNode.ExtractMajorVersion($_) }
-        $currentReportMajorVersion = $CurrentReportNode.Versions | ForEach-Object { $CurrentReportNode.ExtractMajorVersion($_) }
+        $keys = @($PreviousReportNode.Versions | ForEach-Object { $PreviousReportNode.ExtractMajorVersion($_) })
+        $keys += @($CurrentReportNode.Versions | ForEach-Object { $CurrentReportNode.ExtractMajorVersion($_) })
+        $seenKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $added = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $deleted = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $changedPrevious = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $changedCurrent = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
-        $addedVersions = $CurrentReportNode.Versions | Where-Object { $CurrentReportNode.ExtractMajorVersion($_) -notin $previousReportMajorVersions }
-        $deletedVersions = $PreviousReportNode.Versions | Where-Object { $PreviousReportNode.ExtractMajorVersion($_) -notin $currentReportMajorVersion }
-        $changedPreviousVersions = $PreviousReportNode.Versions | Where-Object { ($PreviousReportNode.ExtractMajorVersion($_) -in $currentReportMajorVersion) -and ($_ -notin $CurrentReportNode.Versions) }
-        $changedCurrentVersions = $CurrentReportNode.Versions | Where-Object { ($CurrentReportNode.ExtractMajorVersion($_) -in $previousReportMajorVersions) -and ($_ -notin $PreviousReportNode.Versions) }
+        foreach ($key in $keys) {
+            if (-not $seenKeys.Add($key)) {
+                continue
+            }
+
+            $previous = @($PreviousReportNode.Versions | Where-Object { $PreviousReportNode.ExtractMajorVersion($_) -eq $key })
+            $current = @($CurrentReportNode.Versions | Where-Object { $CurrentReportNode.ExtractMajorVersion($_) -eq $key })
+            $removed = @($previous | Where-Object { $_ -notin $current })
+            $new = @($current | Where-Object { $_ -notin $previous })
+
+            # Match remaining versions within the same key, then report any surplus.
+            $pairedCount = [Math]::Min($removed.Count, $new.Count)
+            for ($i = 0; $i -lt $pairedCount; $i++) {
+                $null = $changedPrevious.Add($removed[$i])
+                $null = $changedCurrent.Add($new[$i])
+            }
+            for ($i = $pairedCount; $i -lt $removed.Count; $i++) {
+                $null = $deleted.Add($removed[$i])
+            }
+            for ($i = $pairedCount; $i -lt $new.Count; $i++) {
+                $null = $added.Add($new[$i])
+            }
+        }
+
+        $addedVersions = @($CurrentReportNode.Versions | Where-Object { $added.Contains($_) })
+        $deletedVersions = @($PreviousReportNode.Versions | Where-Object { $deleted.Contains($_) })
+        $changedPreviousVersions = @($PreviousReportNode.Versions | Where-Object { $changedPrevious.Contains($_) })
+        $changedCurrentVersions = @($CurrentReportNode.Versions | Where-Object { $changedCurrent.Contains($_) })
 
         if ($addedVersions.Count -gt 0) {
             $this.AddedItems.Add([ReportDifferenceItem]::new($null, [ToolVersionsListNode]::new($CurrentReportNode.ToolName, $addedVersions, $CurrentReportNode.MajorVersionRegex, "List"), $Headers))
