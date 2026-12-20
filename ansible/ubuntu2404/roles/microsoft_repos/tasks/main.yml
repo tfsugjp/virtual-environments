@@ -43,6 +43,7 @@
 - name: Configure image data
   ansible.builtin.shell: "{{ installer_script_folder }}/configure-image-data.sh"
   environment:
+    HELPER_SCRIPTS: "{{ helper_script_folder }}"
     IMAGE_VERSION: "{{ image_version }}"
     IMAGEDATA_FILE: "{{ imagedata_file }}"
   become: true
