@@ -98,7 +98,8 @@ Describe "Nodes.UnitTests" {
             { [ToolVersionsListNode]::FromJsonObject(@{ NodeType = "ToolVersionsListNode"; ToolName = ""; Versions = @("2.1.3", "3.1.4"); MajorVersionRegex = "^\d+"; ListType = "List" }) } | Should -Throw '*Exception setting "ToolName": "The argument is null or empty.*'
             { [ToolVersionsListNode]::FromJsonObject(@{ NodeType = "ToolVersionsListNode"; ToolName = "MyTool"; MajorVersionRegex = "^\d+"; ListType = "List" }) } | Should -Throw '*Exception setting "Versions": "The argument is null or empty.*'
             { [ToolVersionsListNode]::FromJsonObject(@{ NodeType = "ToolVersionsListNode"; ToolName = "MyTool"; Versions = @(); MajorVersionRegex = "^\d+"; ListType = "List" }) } | Should -Throw '*Exception setting "Versions": "The argument is null, empty,*'
-            { [ToolVersionsListNode]::FromJsonObject(@{ NodeType = "ToolVersionsListNode"; ToolName = "MyTool"; Versions = @("2.1.3", '2.2.4'); MajorVersionRegex = "^\d+"; ListType = "List" }) } | Should -Throw 'Multiple versions from list * return the same result from regex *'
+            { [ToolVersionsListNode]::FromJsonObject(@{ NodeType = "ToolVersionsListNode"; ToolName = "MyTool"; Versions = @("2.1.3", '2.2.4'); MajorVersionRegex = "^\d+"; ListType = "List" }) } | Should -Not -Throw
+            { [ToolVersionsListNode]::FromJsonObject(@{ NodeType = "ToolVersionsListNode"; ToolName = "MyTool"; Versions = @("2.1.3", '2.1.3'); MajorVersionRegex = "^\d+"; ListType = "List" }) } | Should -Throw 'Duplicate version *'
             { [ToolVersionsListNode]::FromJsonObject(@{ NodeType = "ToolVersionsListNode"; ToolName = "MyTool"; Versions = @("2.1.3", "3.1.4"); MajorVersionRegex = ""; ListType = "List" }) } | Should -Throw 'Version * doesn''t match regex *'
             { [ToolVersionsListNode]::FromJsonObject(@{ NodeType = "ToolVersionsListNode"; ToolName = "MyTool"; Versions = @("2.1.3", "3.1.4"); MajorVersionRegex = "^\d+"; ListType = "Fake" }) } | Should -Throw '*Exception setting "ListType": "The argument * does not belong to the set*'
             { [ToolVersionsListNode]::FromJsonObject(@{ NodeType = "ToolVersionsListNode"; ToolName = "MyTool"; Versions = @("2.1.3", "3.1.4"); MajorVersionRegex = "^\d+"; ListType = "List" }) } | Should -Not -Throw
@@ -142,6 +143,7 @@ Describe "Nodes.UnitTests" {
             $node.ExtractMajorVersion("2.1.3") | Should -Be "2.1"
             $node.ExtractMajorVersion("3.1.5") | Should -Be "3.1"
             $node.ExtractMajorVersion("4.0.0") | Should -Be "4.0"
+            { $node.ExtractMajorVersion("invalid") } | Should -Throw "*regex '^\d+\.\d+'*"
         }
 
         Context "ValidateMajorVersionRegex" {
@@ -150,8 +152,9 @@ Describe "Nodes.UnitTests" {
                 $node.Versions | Should -BeArray @("2.1.3", "3.1.5", "4.0.0")
             }
 
-            It "Major version regex - non-unique versions" {
-                { [ToolVersionsListNode]::new("MyTool", @("2.1.3", "3.1.5", "3.2.0", "4.0.0"), "^\d+", "List") } | Should -Throw "Multiple versions from list * return the same result from regex *"
+            It "Major version regex - shared keys" {
+                $node = [ToolVersionsListNode]::new("MyTool", @("2.1.3", "3.1.5", "3.2.0", "4.0.0"), "^\d+", "List")
+                $node.Versions | Should -BeArray @("2.1.3", "3.1.5", "3.2.0", "4.0.0")
             }
 
             It "Minor version regex - unique versions" {
@@ -159,8 +162,9 @@ Describe "Nodes.UnitTests" {
                 $node.Versions | Should -BeArray @("2.1.3", "2.4.0", "3.1.2")
             }
 
-            It "Minor version regex - non-unique versions" {
-                { [ToolVersionsListNode]::new("MyTool", @("2.1.3", "2.1.4", "3.1.2"), "^\d+\.\d+", "List") } | Should -Throw "Multiple versions from list * return the same result from regex *"
+            It "Minor version regex - shared keys" {
+                $node = [ToolVersionsListNode]::new("MyTool", @("2.1.3", "2.1.4", "3.1.2"), "^\d+\.\d+", "List")
+                $node.Versions | Should -BeArray @("2.1.3", "2.1.4", "3.1.2")
             }
 
             It "Patch version regex - unique versions" {
@@ -168,17 +172,23 @@ Describe "Nodes.UnitTests" {
                 $node.Versions | Should -BeArray @("2.1.3", "2.1.4", "2.1.5")
             }
 
-            It "Patch version regex - non-unique versions" {
-                { [ToolVersionsListNode]::new("MyTool", @("2.1.3", "2.1.4", "2.1.4"), "^\d+\.\d+\.\d+", "List") } | Should -Throw "Multiple versions from list * return the same result from regex *"
+            It "Patch version regex - duplicate versions" {
+                { [ToolVersionsListNode]::new("MyTool", @("2.1.3", "2.1.4", "2.1.4"), "^\d+\.\d+\.\d+", "List") } | Should -Throw "Duplicate version *"
             }
 
             It ".NET Core version regex - unique versions" {
-                $node = [ToolVersionsListNode]::new("MyTool", @("2.1.100", "2.1.205", "2.1.303"), "^\d+\.\d+\.\d", "List")
+                $node = [ToolVersionsListNode]::new("MyTool", @("2.1.100", "2.1.205", "2.1.303"), "^\d+\.\d+\.\d+", "List")
                 $node.Versions | Should -BeArray @("2.1.100", "2.1.205", "2.1.303")
             }
 
-            It ".NET Core version regex - non-unique versions" {
-                { [ToolVersionsListNode]::new("MyTool", @("2.1.100", "2.1.205", "2.1.230", "3.1.0"), "^\d+\.\d+\.\d", "List") } | Should -Throw "Multiple versions from list * return the same result from regex *"
+            It ".NET Core version regex - full patch versions" {
+                $node = [ToolVersionsListNode]::new("MyTool", @("2.1.100", "2.1.205", "2.1.230", "3.1.0"), "^\d+\.\d+\.\d+", "List")
+                $node.ExtractMajorVersion("2.1.230") | Should -Be "2.1.230"
+                $node.Versions | Should -BeArray @("2.1.100", "2.1.205", "2.1.230", "3.1.0")
+            }
+
+            It "Validates every version against the regex" {
+                { [ToolVersionsListNode]::new("MyTool", @("2.1.3", "invalid"), "^\d+\.\d+", "List") } | Should -Throw '*invalid*doesn''t match regex*'
             }
         }
     }

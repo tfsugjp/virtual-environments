@@ -263,6 +263,44 @@ Describe "Comparer.UnitTests" {
             $comparer.ChangedItems[0].CurrentReportNode.Versions | Should -BeArray @("2.1.4")
         }
 
+        It "Adds or removes a version sharing an extracted key" {
+            $smallerReport = [HeaderNode]::new("Version 1")
+            $smallerReport.AddHeader("MyHeader").AddToolVersionsList("MyTool1", @("1.2.100"), "^\d+\.\d+")
+            $largerReport = [HeaderNode]::new("Version 2")
+            $largerReport.AddHeader("MyHeader").AddToolVersionsList("MyTool1", @("1.2.100", "1.2.101"), "^\d+\.\d+")
+
+            $added = [SoftwareReportDifferenceCalculator]::new($smallerReport, $largerReport)
+            $added.CompareReports()
+            $added.AddedItems | Should -HaveCount 1
+            $added.AddedItems[0].CurrentReportNode.Versions | Should -BeArray @("1.2.101")
+            $added.ChangedItems | Should -HaveCount 0
+            $added.DeletedItems | Should -HaveCount 0
+
+            $removed = [SoftwareReportDifferenceCalculator]::new($largerReport, $smallerReport)
+            $removed.CompareReports()
+            $removed.AddedItems | Should -HaveCount 0
+            $removed.ChangedItems | Should -HaveCount 0
+            $removed.DeletedItems | Should -HaveCount 1
+            $removed.DeletedItems[0].PreviousReportNode.Versions | Should -BeArray @("1.2.101")
+        }
+
+        It "Tracks changes and surplus versions within shared keys" {
+            $prevReport = [HeaderNode]::new("Version 1")
+            $prevReport.AddHeader("MyHeader").AddToolVersionsList("MyTool1", @("1.2.100", "1.2.101", "2.0.100", "4.0.100", "4.0.101"), "^\d+\.\d+")
+            $nextReport = [HeaderNode]::new("Version 2")
+            $nextReport.AddHeader("MyHeader").AddToolVersionsList("MyTool1", @("1.2.101", "1.2.102", "1.2.103", "3.0.100", "4.0.102"), "^\d+\.\d+")
+
+            $comparer = [SoftwareReportDifferenceCalculator]::new($prevReport, $nextReport)
+            $comparer.CompareReports()
+            $comparer.AddedItems | Should -HaveCount 1
+            $comparer.AddedItems[0].CurrentReportNode.Versions | Should -BeArray @("1.2.103", "3.0.100")
+            $comparer.ChangedItems | Should -HaveCount 1
+            $comparer.ChangedItems[0].PreviousReportNode.Versions | Should -BeArray @("1.2.100", "4.0.100")
+            $comparer.ChangedItems[0].CurrentReportNode.Versions | Should -BeArray @("1.2.102", "4.0.102")
+            $comparer.DeletedItems | Should -HaveCount 1
+            $comparer.DeletedItems[0].PreviousReportNode.Versions | Should -BeArray @("2.0.100", "4.0.101")
+        }
+
         It "Major version is added" {
             $prevReport = [HeaderNode]::new("Version 1")
             $prevReport.AddHeader("MyHeader").AddToolVersionsList("MyTool1", @("2.1.3"), "^\d+")

@@ -233,7 +233,7 @@ class ToolVersionsListNode: BaseToolNode {
     [String] ExtractMajorVersion([String] $Version) {
         $match = $this.MajorVersionRegex.Match($Version)
         if (($match.Success -ne $true) -or [String]::IsNullOrEmpty($match.Groups[0].Value)) {
-            throw "Version '$Version' doesn't match regex '$($this.PrimaryVersionRegex)'"
+            throw "Version '$Version' doesn't match regex '$($this.MajorVersionRegex)'"
         }
 
         return $match.Groups[0].Value
@@ -254,9 +254,11 @@ class ToolVersionsListNode: BaseToolNode {
     }
 
     hidden [void] ValidateMajorVersionRegex() {
-        $this.Versions | Group-Object { $this.ExtractMajorVersion($_) } | ForEach-Object {
-            if ($_.Count -gt 1) {
-                throw "Multiple versions from list '$($this.GetValue())' return the same result from regex '$($this.MajorVersionRegex)': $($_.Name)"
+        $seenVersions = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($version in $this.Versions) {
+            $null = $this.ExtractMajorVersion($version)
+            if (-not $seenVersions.Add($version)) {
+                throw "Duplicate version '$version' in list '$($this.GetValue())'"
             }
         }
     }
