@@ -1,0 +1,11 @@
+---
+# Restarting Docker can interrupt running containers and CI jobs.
+# Enable only during an authorized maintenance window and specify the exact
+# installed GitHub Actions runner service name.
+# Read /opt/actions-runner/.service to find the service name when the runner
+# is installed in that directory.
+# Restarts are notified only when group membership changes in this run.
+# If membership was added earlier without a restart, restart the services
+# manually during a safe window to refresh the runner's process groups.
+container_tools_restart_services: false
+container_tools_runner_service_name: ""
