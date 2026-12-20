@@ -5,59 +5,78 @@
 ##         Cleaned up during cleanup.sh.
 ################################################################################
 
+# Ansible also invokes this script explicitly with bash.
+set -e
+
 prefix=/usr/local/bin
 
 for real_tool in /usr/bin/apt /usr/bin/apt-get /usr/bin/apt-key; do
-    tool=$(basename $real_tool)
-    cat >$prefix/$tool <<EOT
-#!/bin/sh
+    tool=$(basename "$real_tool")
+    {
+        printf '#!/bin/sh\nreal_tool=%s\n' "$real_tool"
+        cat <<'WRAPPER'
 
-i=1
-while [ \$i -le 30 ];do
-  err=\$(mktemp)
-  $real_tool "\$@" 2>\$err
+err=$(mktemp) || exit 1
+trap 'rm -f "$err"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-  # no errors, break the loop and continue normal flow
-  test -f \$err || break
-  cat \$err >&2
+# Identify the command after any global options. An install argument named
+# "update" must not be treated as an update command.
+is_update=false
+case "$real_tool" in
+    */apt|*/apt-get)
+        option_value=false
+        for argument do
+            if [ "$option_value" = true ]; then
+                option_value=false
+                continue
+            fi
+            case "$argument" in
+                -o|-c|-t|--option|--config-file|--target-release|--default-release)
+                    option_value=true ;;
+                -*) ;;
+                update) is_update=true; break ;;
+                *) break ;;
+            esac
+        done
+        ;;
+esac
 
-  retry=false
+transient='Could not get lock|Problem renaming the file /var/cache/apt/(src)?pkgcache\.bin|Could not open file /var/lib/apt/lists|IPC connect call failed|Temporary failure in name resolution|Temporary failure resolving|Could not connect|Connection timed out|Connection failed|Connection reset by peer|Network is unreachable|dpkg frontend is locked by another process'
+retry_pattern=$transient
 
-  if grep -q 'Could not get lock' \$err;then
-    # apt db locked needs retry
-    retry=true
-  elif grep -q 'Could not get lock /var/lib/apt/lists/lock' \$err;then
-    # apt update did not complete (race condition), needs retry
-    retry=true
-  elif grep -q 'Problem renaming the file /var/cache/apt/pkgcache.bin.* to /var/cache/apt/pkgcache.bin' \$err;then
-    # apt-get did not complete (race condition), needs retry
-    retry=true
-  elif grep -q 'Problem renaming the file /var/cache/apt/srcpkgcache.bin.* to /var/cache/apt/srcpkgcache.bin' \$err;then
-    # apt update did not complete (race condition), needs retry
-    retry=true
-  elif grep -q 'Could not open file /var/lib/apt/lists' \$err;then
-    # apt update is not completed, needs retry
-    retry=true
-  elif grep -q 'IPC connect call failed' \$err;then
-    # the delay should help with gpg-agent not ready
-    retry=true
-  elif grep -q 'Temporary failure in name resolution' \$err;then
-    # It looks like DNS is not updated with random generated hostname yet
-    retry=true
-  elif grep -q 'dpkg frontend is locked by another process' \$err;then
-    # dpkg process is busy by another process
-    retry=true
-  fi
+attempt=1
+while :; do
+    if "$real_tool" "$@" 2>"$err"; then
+        status=0
+    else
+        status=$?
+    fi
+    cat "$err" >&2
 
-  rm \$err
-  if [ \$retry = false ]; then
-    break
-  fi
+    if [ "$status" -eq 0 ]; then
+        # apt may exit 0 after ignoring failed index downloads and using old
+        # indexes. Treat that as an incomplete update.
+        partial_update="$transient|Failed to fetch|Some index files failed to download"
+        if [ "$is_update" != true ] || ! grep -Eq "$partial_update" "$err"; then
+            exit 0
+        fi
+        status=100
+        retry_pattern=$partial_update
+    fi
 
-  sleep 5
-  echo "...retry \$i"
-  i=\$((i + 1))
+    # Preserve the real exit status, or 100 for a partial update.
+    if [ "$attempt" -ge 30 ] || ! grep -Eq "$retry_pattern" "$err"; then
+        exit "$status"
+    fi
+
+    printf '...retry %s\n' "$attempt" >&2
+    sleep 5 || exit "$status"
+    attempt=$((attempt + 1))
 done
-EOT
-    chmod +x $prefix/$tool
+WRAPPER
+    } > "$prefix/$tool"
+    chmod +x "$prefix/$tool"
 done

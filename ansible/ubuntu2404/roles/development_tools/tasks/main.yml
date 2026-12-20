@@ -364,9 +364,11 @@
 
 - name: Install common APT packages
   ansible.builtin.apt:
-    name: "{{ (toolset.apt.common_packages + toolset.apt.cmd_packages) | unique | list }}"
+    name: "{{ (toolset.apt.common_packages + toolset.apt.cmd_packages) | map('regex_replace', '^netcat$', 'netcat-openbsd') | unique | list }}"
     state: present
     update_cache: false
+  environment:
+    PATH: /usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
   become: true
   when: not ansible_check_mode
   tags: ['misc']
