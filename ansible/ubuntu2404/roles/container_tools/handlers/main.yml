@@ -9,8 +9,19 @@
 
 - name: Restart GitHub Actions runner after Docker group changes
   ansible.builtin.systemd:
-    name: "{{ container_tools_runner_service_name }}"
+    name: "{{ _runner_service_name }}"
     state: restarted
+    daemon_reload: true
   become: true
   listen: Restart Docker and GitHub Actions runner after group changes
   when: _docker_runner_restart_allowed | default(false) | bool
+
+- name: Restart GitHub Actions runner after toolcache changes
+  ansible.builtin.systemd:
+    name: "{{ _runner_service_name }}"
+    state: restarted
+    daemon_reload: true
+  become: true
+  when:
+    - _docker_runner_restart_allowed | default(false) | bool
+    - not (_docker_runner_group_with_restart.changed | default(false))

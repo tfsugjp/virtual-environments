@@ -4,6 +4,27 @@
 ##  Desc:  Install toolset
 ################################################################################
 
+$ErrorActionPreference = "Stop"
+
+# Provisioning must never use the runner-writable cache, even if inherited.
+$env:AGENT_TOOLSDIRECTORY = "/opt/hostedtoolcache"
+$env:RUNNER_TOOL_CACHE = $env:AGENT_TOOLSDIRECTORY
+$env:PATH = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin"
+$env:HOME = "/root"
+$env:PSModulePath = "/usr/local/share/powershell/Modules:/usr/share/powershell/Modules:$PSHOME/Modules"
+
+function Assert-BuildToolcache {
+    if ([string]::IsNullOrWhiteSpace($env:HELPER_SCRIPTS)) {
+        throw "HELPER_SCRIPTS must identify the build helper directory."
+    }
+
+    & /usr/bin/python3 -I (Join-Path $env:HELPER_SCRIPTS "check-build-toolcache.py") $env:AGENT_TOOLSDIRECTORY
+    if ($LASTEXITCODE -ne 0) {
+        throw "The protected build toolcache failed validation."
+    }
+}
+
+Assert-BuildToolcache
 Import-Module "$env:HELPER_SCRIPTS/../tests/Helpers.psm1"
 
 function Install-Asset {
@@ -12,29 +33,42 @@ function Install-Asset {
         [object] $ReleaseAsset
     )
 
-    Write-Host "Download $($ReleaseAsset.filename)"
-    $assetArchivePath = Invoke-DownloadWithRetry $ReleaseAsset.download_url
-
-    Write-Host "Extract $($ReleaseAsset.filename) content..."
-    $assetFolderPath = Join-Path "/tmp" "$($ReleaseAsset.filename)-temp-dir"
-    New-Item -ItemType Directory -Path $assetFolderPath | Out-Null
-    tar -xzf $assetArchivePath -C $assetFolderPath
-
-    Write-Host "Invoke installation script..."
+    # Keep downloads and extracted scripts in a private directory during root execution.
+    $tempDirectory = & /usr/bin/mktemp -d /tmp/toolset.XXXXXXXXXX
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($tempDirectory)) {
+        throw "Unable to create a private toolset installation directory."
+    }
     try {
+        Write-Host "Download $($ReleaseAsset.filename)"
+        $assetArchivePath = Invoke-DownloadWithRetry $ReleaseAsset.download_url -DestinationPath (Join-Path $tempDirectory "asset.tar.gz")
+
+        Write-Host "Extract $($ReleaseAsset.filename) content..."
+        $assetFolderPath = Join-Path $tempDirectory "extract"
+        New-Item -ItemType Directory -Path $assetFolderPath | Out-Null
+        & /usr/bin/tar -xzf $assetArchivePath -C $assetFolderPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to extract $($ReleaseAsset.filename)."
+        }
+
+        Write-Host "Invoke installation script..."
         Push-Location -Path $assetFolderPath
         try {
-            Invoke-Expression "bash ./setup.sh"
+            & /usr/bin/env -i "PATH=$env:PATH" "HOME=/root" "LANG=C.UTF-8" `
+                "SUDO_USER=root" "SUDO_UID=0" "SUDO_GID=0" `
+                "AGENT_TOOLSDIRECTORY=$env:AGENT_TOOLSDIRECTORY" "RUNNER_TOOL_CACHE=$env:RUNNER_TOOL_CACHE" `
+                "TMPDIR=$tempDirectory" "RUNNER_TEMP=$tempDirectory" /bin/bash ./setup.sh
+            if ($LASTEXITCODE -ne 0) {
+                throw "Toolset installation failed for $($ReleaseAsset.filename)."
+            }
         } finally {
             Pop-Location
         }
     } finally {
-        Remove-Item -Path $assetArchivePath -Force
-        Remove-Item -Path $assetFolderPath -Recurse -Force
+        Remove-Item -LiteralPath $tempDirectory -Recurse -Force
     }
-}
 
-$ErrorActionPreference = "Stop"
+    Assert-BuildToolcache
+}
 
 # Get toolcache content from toolset
 $tools = (Get-ToolsetContent).toolcache | Where-Object { $_.url -ne $null }
@@ -58,6 +92,4 @@ foreach ($tool in $tools) {
         Write-Host "Installing $($tool.name) $toolVersion $($tool.arch)..."
         Install-Asset -ReleaseAsset $asset
     }
-
-    chown -R "$($env:SUDO_USER):$($env:SUDO_USER)" "/opt/hostedtoolcache/$($tool.name)"
 }

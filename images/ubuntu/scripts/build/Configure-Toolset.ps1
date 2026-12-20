@@ -4,6 +4,23 @@
 ##  Desc:  Configure toolset
 ################################################################################
 
+$ErrorActionPreference = "Stop"
+
+# Provisioning must never use the runner-writable cache, even if inherited.
+$env:AGENT_TOOLSDIRECTORY = "/opt/hostedtoolcache"
+$env:RUNNER_TOOL_CACHE = $env:AGENT_TOOLSDIRECTORY
+$env:PATH = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin"
+$env:HOME = "/root"
+$env:PSModulePath = "/usr/local/share/powershell/Modules:/usr/share/powershell/Modules:$PSHOME/Modules"
+
+if ([string]::IsNullOrWhiteSpace($env:HELPER_SCRIPTS)) {
+    throw "HELPER_SCRIPTS must identify the build helper directory."
+}
+& /usr/bin/python3 -I (Join-Path $env:HELPER_SCRIPTS "check-build-toolcache.py") $env:AGENT_TOOLSDIRECTORY
+if ($LASTEXITCODE -ne 0) {
+    throw "The protected build toolcache failed validation."
+}
+
 Import-Module "$env:HELPER_SCRIPTS/../tests/Helpers.psm1"
 
 function Get-TCToolVersionPath {
@@ -16,10 +33,20 @@ function Get-TCToolVersionPath {
         [string] $ToolArchitecture
     )
 
+    if ($ToolName -notmatch '^[a-zA-Z0-9_-]+$' -or
+        $ToolVersion -notmatch '^(?:\d+(?:\.(?:\d+|\*))*|\*)$' -or
+        $ToolArchitecture -notmatch '^[a-zA-Z0-9_-]+$') {
+        throw "Invalid toolcache path components."
+    }
+
     $toolPath = Join-Path -Path $env:AGENT_TOOLSDIRECTORY -ChildPath $ToolName
     $toolPathVersion = Join-Path -Path $toolPath -ChildPath $ToolVersion
     $foundVersion = Get-Item $toolPathVersion | Sort-Object -Property { [version] $_.name } -Descending | Select-Object -First 1
     $installationDir = Join-Path -Path $foundVersion -ChildPath $ToolArchitecture
+
+    if (-not (Test-Path -LiteralPath $installationDir -PathType Container)) {
+        throw "Toolcache installation directory not found: $installationDir"
+    }
 
     return $installationDir
 }
@@ -37,8 +64,6 @@ function Add-GlobalEnvironmentVariable {
     Tee-Object -InputObject $envVar -FilePath $FilePath -Append
 }
 
-$ErrorActionPreference = "Stop"
-
 if ( Test-IsArm64 ) {
     $envVarTemplate = "GOROOT_{0}_{1}_AARCH64"
 } else {
@@ -48,7 +73,7 @@ if ( Test-IsArm64 ) {
 Write-Host "Configure toolcache tools environment..."
 $toolEnvConfigs = @{
     go = @{
-        command          = "ln -s {0}/bin/* /usr/bin/"
+        linkBinaries     = $true
         variableTemplate = $envVarTemplate
     }
 }
@@ -78,10 +103,25 @@ foreach ($tool in $tools) {
             Add-GlobalEnvironmentVariable -Name $toolEnvConfig.defaultVariable -Value $toolDefaultPath
         }
 
-        if (-not ([string]::IsNullOrEmpty($toolEnvConfig.command))) {
-            $command = $toolEnvConfig.command -f $toolDefaultPath
-            Write-Host "Invoke $command command for default $($tool.name) $($tool.default) ..."
-            Invoke-Expression -Command $command
+        if ($toolEnvConfig.linkBinaries) {
+            $binDirectory = Join-Path $toolDefaultPath "bin"
+            foreach ($executable in (Get-ChildItem -LiteralPath $binDirectory -File)) {
+                $linkPath = Join-Path "/usr/bin" $executable.Name
+                # Check the link itself without following a possibly old runtime target.
+                & /usr/bin/test -L $linkPath
+                if ($LASTEXITCODE -ne 0) {
+                    & /usr/bin/test -e $linkPath
+                    if ($LASTEXITCODE -eq 0) {
+                        throw "Refusing to replace a non-symlink: $linkPath"
+                    }
+                }
+
+                Write-Host "Link $linkPath to $($executable.FullName)"
+                & /usr/bin/ln -sfnT -- $executable.FullName $linkPath
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Failed to create toolcache link: $linkPath"
+                }
+            }
         }
     }
 }

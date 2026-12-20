@@ -115,6 +115,8 @@
   ansible.builtin.file:
     path: /usr/local/.ghcup/bin
     state: directory
+    owner: root
+    group: root
     mode: '0755'
   become: true
 
@@ -172,15 +174,6 @@
     export PATH="/usr/local/.ghcup/bin:$PATH"
 
     ghcup install cabal {{ cabal_version_spec }}
-  args:
-    executable: /bin/bash
-  become: true
-
-- name: Fix ghcup permissions and make available for new users
-  ansible.builtin.shell: |
-    set -euo pipefail
-    chmod -R 777 /usr/local/.ghcup
-    ln -sf /usr/local/.ghcup /etc/skel/.ghcup
   args:
     executable: /bin/bash
   become: true

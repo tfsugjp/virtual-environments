@@ -4,6 +4,9 @@
 ##  Desc: Post deployment system configuration actions
 ################################################################################
 
+# Privileged commands must never search a runner-controlled path.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
 validate_post_generation() {
     local directory=$1 invalid required
     [[ -d "$directory" && ! -L "$directory" ]] || {
@@ -102,7 +105,7 @@ configure_toolcache_group() {
         entry=$(getent group "$group") || return 1
     fi
     IFS=: read -r _ _ gid members <<< "$entry"
-    if [[ ! "$gid" =~ ^[0-9]+$ ]]; then
+    if [[ ! "$gid" =~ ^[0-9]+$ || "$gid" -eq 0 || "$gid" -eq 65534 ]]; then
         echo "Invalid group record for $group" >&2
         return 1
     fi
@@ -110,7 +113,7 @@ configure_toolcache_group() {
     IFS=, read -r -a group_members <<< "$members"
     for member in "${group_members[@]}"; do
         case "$member" in
-            ""|root|gha-runner|agent) ;;
+            ""|root|gha-runner|agent|runner-toolcache-sync) ;;
             *) echo "Unexpected member of $group: $member" >&2; return 1 ;;
         esac
     done
@@ -125,7 +128,7 @@ configure_toolcache_group() {
     while IFS=: read -r member _ _ primary_gid _; do
         if [[ "$primary_gid" == "$gid" ]]; then
             case "$member" in
-                root|gha-runner|agent) ;;
+                root|gha-runner|agent|runner-toolcache-sync) ;;
                 *) echo "Unexpected primary member of $group: $member" >&2; return 1 ;;
             esac
         fi
@@ -149,123 +152,93 @@ configure_toolcache_group() {
     printf '%s\n' "$gid"
 }
 
-apply_toolcache_permissions() {
-    local directory=$1 uid=$2 gid=$3
-    # Open entries relative to directory descriptors to avoid following symlinks.
-    /usr/bin/python3 - "$directory" "$uid" "$gid" <<'PYTHON'
+configure_toolcache_sync_user() {
+    local group=runner-toolcache user=runner-toolcache-sync gid entry uid primary home shell groups passwd_entries name other_uid
+    gid=$(getent group "$group" | cut -d: -f3) || return 1
+    if [[ ! "$gid" =~ ^[0-9]+$ || "$gid" -eq 0 || "$gid" -eq 65534 ]]; then
+        echo "Invalid group ID for $group" >&2
+        return 1
+    fi
+    if entry=$(getent passwd "$user"); then
+        :
+    else
+        local status=$?
+        if [[ "$status" -ne 2 ]]; then
+            echo "Cannot query user $user" >&2
+            return 1
+        fi
+        useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid "$group" "$user" || return 1
+        entry=$(getent passwd "$user") || return 1
+    fi
+    IFS=: read -r name _ uid primary _ home shell <<< "$entry"
+    if [[ "$name" != "$user" || ! "$uid" =~ ^[0-9]+$ || "$uid" -eq 0 || "$uid" -ge 1000 ||
+          "$primary" != "$gid" || "$home" != /nonexistent || "$shell" != /usr/sbin/nologin ]]; then
+        echo "Unsafe account configuration for $user" >&2
+        return 1
+    fi
+    groups=$(id -G "$user") || return 1
+    if [[ "$groups" != "$gid" ]]; then
+        echo "Unexpected supplementary groups for $user" >&2
+        return 1
+    fi
+    passwd_entries=$(getent passwd) || return 1
+    while IFS=: read -r name _ other_uid _; do
+        if [[ "$other_uid" == "$uid" && "$name" != "$user" ]]; then
+            echo "User ID $uid is also used by $name" >&2
+            return 1
+        fi
+    done <<< "$passwd_entries"
+}
+
+prepare_runner_toolcache() {
+    local gid=$1 directory=${2:-/opt/runner-toolcache}
+    case "$directory" in
+        /opt/runner-toolcache|/opt/runner-actionarchivecache|/opt/runner-android-sdk|/opt/runner-vcpkg) ;;
+        *) echo "Unexpected runner cache directory: $directory" >&2; return 1 ;;
+    esac
+    if [[ -L "$directory" ]]; then
+        echo "Refusing a linked runner cache: $directory" >&2
+        return 1
+    elif [[ ! -e "$directory" ]]; then
+        install -d -o root -g "$gid" -m 2770 -- "$directory" || return 1
+    fi
+    # Only inspect the directory itself. Its contents are controlled by runners.
+    /usr/bin/python3 -I - "$directory" "$gid" <<'PYTHON'
 import os
-import re
 import stat
 import sys
 
-root, uid, gid = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-root_stat = os.stat(root, follow_symlinks=False)
-if not stat.S_ISDIR(root_stat.st_mode):
-    raise SystemExit(f"Tool cache must be a directory, not a symlink: {root}")
-
-# Do not change mounted filesystems beneath the cache, including bind mounts.
-mountinfo = "/proc/self/mountinfo"
-if os.path.isfile(mountinfo):
-    prefix = os.path.realpath(root).rstrip("/") + "/"
-    with open(mountinfo, encoding="utf-8") as mounts:
-        for line in mounts:
-            mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4])
-            if mount.startswith(prefix):
-                raise SystemExit(f"Nested mount in tool cache: {mount}")
-
-def onerror(error):
-    raise error
-
-def check_acl(fd, path):
-    # chmod can widen the mask of a named POSIX ACL. Reject extended ACLs
-    # before changing any ownership or permissions.
-    if sys.platform.startswith("linux"):
-        names = os.listxattr(fd)
-        if any(name.startswith("system.") and "acl" in name for name in names):
-            raise SystemExit(f"Extended ACL in tool cache: {path}")
-
-def set_permissions(fd, directory, ruby=False):
-    check_acl(fd, "opened tool cache entry")
-    info = os.fstat(fd)
-    mode = stat.S_IMODE(info.st_mode)
-    mode &= ~(stat.S_ISUID | stat.S_ISGID | stat.S_IWOTH)
-    mode |= stat.S_IRGRP | stat.S_IWGRP
-    if directory:
-        mode |= stat.S_IXGRP | stat.S_ISGID
-        if ruby:
-            # Ruby 4 requires sticky directories in the tool cache.
-            mode |= stat.S_ISVTX
-    elif mode & 0o111:
-        mode |= stat.S_IXGRP
-    if (info.st_uid, info.st_gid) != (uid, gid):
-        os.fchown(fd, uid, gid)
-    if stat.S_IMODE(os.fstat(fd).st_mode) != mode:
-        os.fchmod(fd, mode)
-
-# Hard links are safe to update only when all their names are inside the cache.
-links = {}
-for path, dirs, files, fd in os.fwalk(root, topdown=True, onerror=onerror, follow_symlinks=False):
-    current = os.fstat(fd)
-    if current.st_dev != root_stat.st_dev:
-        raise SystemExit(f"Unexpected filesystem in tool cache: {path}")
-    check_acl(fd, path)
-    for name in list(dirs) + files:
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if stat.S_ISLNK(info.st_mode):
-            continue
-        if info.st_dev != root_stat.st_dev:
-            raise SystemExit(f"Unexpected filesystem in tool cache: {path}/{name}")
-        if stat.S_ISDIR(info.st_mode):
-            continue
-        if not stat.S_ISREG(info.st_mode):
-            raise SystemExit(f"Unsafe tool cache entry: {path}/{name}")
-        child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-        try:
-            actual = os.fstat(child)
-            if (actual.st_dev, actual.st_ino) != (info.st_dev, info.st_ino):
-                raise SystemExit(f"Tool cache entry changed: {path}/{name}")
-            check_acl(child, f"{path}/{name}")
-        finally:
-            os.close(child)
-        if info.st_nlink > 1:
-            key = (info.st_dev, info.st_ino)
-            count, expected = links.get(key, (0, info.st_nlink))
-            if expected != info.st_nlink:
-                raise SystemExit(f"Tool cache link count changed: {path}/{name}")
-            links[key] = (count + 1, expected)
-if any(count != expected for count, expected in links.values()):
-    raise SystemExit("Tool cache contains hard links to files outside the cache")
-
-for path, dirs, files, fd in os.fwalk(root, topdown=True, onerror=onerror, follow_symlinks=False):
-    current = os.fstat(fd)
-    if current.st_dev != root_stat.st_dev:
-        raise SystemExit(f"Unexpected filesystem in tool cache: {path}")
-    for name in list(dirs) + files:
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if stat.S_ISLNK(info.st_mode):
-            if name in dirs:
-                dirs.remove(name)
-            continue
-        if info.st_dev != root_stat.st_dev:
-            raise SystemExit(f"Unexpected filesystem in tool cache: {path}/{name}")
-        if stat.S_ISDIR(info.st_mode):
-            continue
-        key = (info.st_dev, info.st_ino)
-        expected = links.get(key, (1, 1))[1]
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != expected:
-            raise SystemExit(f"Unsafe tool cache entry: {path}/{name}")
-        child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-        try:
-            actual = os.fstat(child)
-            if (actual.st_dev, actual.st_ino, actual.st_nlink) != (info.st_dev, info.st_ino, expected):
-                raise SystemExit(f"Tool cache entry changed: {path}/{name}")
-            set_permissions(child, False)
-        finally:
-            os.close(child)
-    relative = os.path.relpath(path, root)
-    set_permissions(fd, True, relative.split(os.sep)[0] == "Ruby")
+path, gid = sys.argv[1], int(sys.argv[2])
+info = os.lstat(path)
+if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_gid != gid or stat.S_IMODE(info.st_mode) != 0o2770:
+    sys.exit(f"Unsafe runner toolcache directory: {path}")
+if any(name in ("system.posix_acl_access", "system.posix_acl_default") for name in os.listxattr(path, follow_symlinks=False)):
+    sys.exit(f"Unexpected ACL on runner toolcache directory: {path}")
 PYTHON
 }
+
+set_runner_vcpkg_pointer() (
+    local target=$1 pointer=/opt/runner-vcpkg-current previous stage
+    if [[ ! "$target" =~ ^/opt/runner-vcpkg/[0-9a-f]{64}$ ]]; then
+        echo "Unexpected vcpkg snapshot path: $target" >&2
+        return 1
+    fi
+    # Read only the link itself. Its target is controlled by the runner group.
+    if [[ -L "$pointer" ]]; then
+        previous=$(readlink -- "$pointer") || return 1
+        if [[ $(stat -c '%u' -- "$pointer") != 0 || ! "$previous" =~ ^/opt/runner-vcpkg/[0-9a-f]{64}$ ]]; then
+            echo "Unexpected vcpkg pointer: $pointer" >&2
+            return 1
+        fi
+    elif [[ -e "$pointer" ]]; then
+        echo "Refusing to replace a non-symlink: $pointer" >&2
+        return 1
+    fi
+    stage=$(mktemp -d /opt/.vcpkg-pointer.XXXXXXXX) || return 1
+    trap 'rm -rf -- "$stage"' EXIT
+    ln -s -- "$target" "$stage/current" || return 1
+    mv -T -- "$stage/current" "$pointer"
+)
 
 ensure_needrestart_setting() {
     local config=$1
@@ -299,26 +272,107 @@ source "$HELPER_SCRIPT_FOLDER/etc-environment.sh"
 source "$HELPER_SCRIPT_FOLDER/os.sh"
 
 validate_protected_directory /opt
+validate_protected_directory /usr
+validate_protected_directory /usr/share
+source "$HELPER_SCRIPT_FOLDER/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPT_FOLDER"
+validate_build_toolcache_stage "$HELPER_SCRIPT_FOLDER" "$IMAGE_FOLDER"
+[[ -d "$IMAGE_FOLDER" && ! -L "$IMAGE_FOLDER" ]]
+if [[ "$IMAGE_FOLDER" != /imagegeneration ]]; then
+    validate_build_toolcache_stage "$HELPER_SCRIPT_FOLDER" /imagegeneration/post-generation
+fi
+validate_local_node_tools "$HELPER_SCRIPT_FOLDER"
 stage_post_generation /imagegeneration/post-generation /opt/post-generation
 toolcache_gid=$(configure_toolcache_group)
-apply_toolcache_permissions /opt/hostedtoolcache 0 "$toolcache_gid"
+configure_toolcache_sync_user
+prepare_runner_toolcache "$toolcache_gid"
+/usr/sbin/runuser -u runner-toolcache-sync -- /usr/bin/python3 -I \
+    "$HELPER_SCRIPT_FOLDER/sync-runner-toolcache.py" /opt/hostedtoolcache /opt/runner-toolcache
 
-chmod 755 $IMAGE_FOLDER
+if [[ -L /opt/actionarchivecache || -e /opt/actionarchivecache ]]; then
+    validate_build_toolcache_stage "$HELPER_SCRIPT_FOLDER" /opt/actionarchivecache
+    prepare_runner_toolcache "$toolcache_gid" /opt/runner-actionarchivecache
+    action_runtime=$(/usr/sbin/runuser -u runner-toolcache-sync -- /usr/bin/python3 -I \
+        "$HELPER_SCRIPT_FOLDER/sync-runner-toolcache.py" /opt/actionarchivecache /opt/runner-actionarchivecache --layout snapshot)
+    if [[ ! "$action_runtime" =~ ^/opt/runner-actionarchivecache/[0-9a-f]{64}$ ]]; then
+        echo "Unexpected action cache snapshot: $action_runtime" >&2
+        exit 1
+    fi
+    set_etc_environment_variable "ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE" "$action_runtime"
+fi
+
+validate_build_toolcache_stage "$HELPER_SCRIPT_FOLDER" /usr/local/lib/android
+if [[ -d /usr/local/lib/android/sdk ]]; then
+    validate_build_toolcache_stage "$HELPER_SCRIPT_FOLDER" /usr/local/lib/android/sdk
+    android_ndk=$(get_etc_environment_variable ANDROID_NDK)
+    android_ndk_latest=$(get_etc_environment_variable ANDROID_NDK_LATEST_HOME)
+    android_ndk_pattern='^(/usr/local/lib/android/sdk|/opt/runner-android-sdk/[0-9a-f]{64})/ndk/([0-9]+(\.[0-9]+)*)$'
+    if [[ ! "$android_ndk" =~ $android_ndk_pattern ]]; then
+        echo "Unexpected Android NDK path: $android_ndk" >&2
+        exit 1
+    fi
+    android_ndk_version=${BASH_REMATCH[2]}
+    if [[ ! "$android_ndk_latest" =~ $android_ndk_pattern ]]; then
+        echo "Unexpected Android NDK path: $android_ndk_latest" >&2
+        exit 1
+    fi
+    android_ndk_latest_version=${BASH_REMATCH[2]}
+    prepare_runner_toolcache "$toolcache_gid" /opt/runner-android-sdk
+    android_runtime=$(/usr/sbin/runuser -u runner-toolcache-sync -- /usr/bin/python3 -I \
+        "$HELPER_SCRIPT_FOLDER/sync-runner-toolcache.py" /usr/local/lib/android/sdk /opt/runner-android-sdk --layout snapshot)
+    if [[ ! "$android_runtime" =~ ^/opt/runner-android-sdk/[0-9a-f]{64}$ ]]; then
+        echo "Unexpected Android runtime snapshot: $android_runtime" >&2
+        exit 1
+    fi
+    set_etc_environment_variable "ANDROID_SDK_ROOT" "$android_runtime"
+    set_etc_environment_variable "ANDROID_HOME" "$android_runtime"
+    for name in ANDROID_NDK ANDROID_NDK_HOME ANDROID_NDK_ROOT; do
+        set_etc_environment_variable "$name" "$android_runtime/ndk/$android_ndk_version"
+    done
+    set_etc_environment_variable "ANDROID_NDK_LATEST_HOME" "$android_runtime/ndk/$android_ndk_latest_version"
+fi
+
+validate_build_toolcache_stage "$HELPER_SCRIPT_FOLDER" /usr/local/share/vcpkg
+if [[ -d /usr/local/share/vcpkg ]]; then
+    vcpkg_identity_file=/usr/local/share/vcpkg/.vcpkg-build-id
+    if [[ -L "$vcpkg_identity_file" || ! -f "$vcpkg_identity_file" ]]; then
+        echo "Missing protected vcpkg build identity." >&2
+        exit 1
+    fi
+    vcpkg_id=$(< "$vcpkg_identity_file")
+    if [[ ! "$vcpkg_id" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "Invalid protected vcpkg build identity." >&2
+        exit 1
+    fi
+    prepare_runner_toolcache "$toolcache_gid" /opt/runner-vcpkg
+    vcpkg_runtime=$(/usr/sbin/runuser -u runner-toolcache-sync -- /usr/bin/python3 -I \
+        "$HELPER_SCRIPT_FOLDER/sync-runner-toolcache.py" /usr/local/share/vcpkg /opt/runner-vcpkg \
+        --layout snapshot --identity-file .vcpkg-build-id)
+    if [[ "$vcpkg_runtime" != "/opt/runner-vcpkg/$vcpkg_id" ]]; then
+        echo "Unexpected vcpkg runtime snapshot: $vcpkg_runtime" >&2
+        exit 1
+    fi
+    set_runner_vcpkg_pointer "$vcpkg_runtime"
+    set_etc_environment_variable "VCPKG_INSTALLATION_ROOT" "/opt/runner-vcpkg-current"
+    set_etc_environment_variable "VCPKG_ROOT" "/opt/runner-vcpkg-current"
+fi
+
+chmod 755 -- "$IMAGE_FOLDER"
 
 # Remove quotes around PATH
 ENVPATH=$(grep 'PATH=' /etc/environment | head -n 1 | sed -z 's/^PATH=*//')
 ENVPATH=${ENVPATH#"\""}
 ENVPATH=${ENVPATH%"\""}
 replace_etc_environment_variable "PATH" "${ENVPATH}"
-echo "Updated /etc/environment: $(cat /etc/environment)"
+echo "Updated PATH in /etc/environment."
 
-# Clean yarn and npm cache
-if yarn --version > /dev/null; then
-    yarn cache clean
+# The local Node installation was validated above. Discard inherited settings.
+node_path=/usr/sbin:/usr/bin:/sbin:/bin
+if [[ -x /usr/local/bin/yarn ]]; then
+    env -i HOME=/root PATH="$node_path" /usr/local/bin/node /usr/local/bin/yarn --cwd / cache clean
 fi
-
-if npm --version; then
-    npm cache clean --force
+if [[ -x /usr/local/bin/npm ]]; then
+    env -i HOME=/root PATH="$node_path" /usr/local/bin/node /usr/local/bin/npm --prefix / cache clean --force
 fi
 
 if is_ubuntu24; then
