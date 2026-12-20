@@ -8,8 +8,12 @@
 ################################################################################
 
 # Source the helpers for use with the script
-source $HELPER_SCRIPTS/install.sh
-source $HELPER_SCRIPTS/os.sh
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
+source "$HELPER_SCRIPTS/install.sh"
+source "$HELPER_SCRIPTS/os.sh"
+build_stage=$(create_build_toolcache_stage)
+trap 'rm -rf -- "$build_stage"' EXIT
 
 # Detect host architecture to pick the matching release asset and toolcache
 # subdirectory.
@@ -63,7 +67,7 @@ fi
 # Download the release tarball for this arch.
 tarball_name="copilot-linux-${arch}.tar.gz"
 release_base="https://github.com/github/copilot-cli/releases/download/v${copilot_version}"
-tarball_path=$(download_with_retry "${release_base}/${tarball_name}")
+tarball_path=$(download_with_retry "${release_base}/${tarball_name}" "$build_stage/archive")
 
 # Supply chain security - Copilot CLI: verify SHA256 against the published
 # SHA256SUMS.txt from the same release.
@@ -76,10 +80,14 @@ use_checksum_comparison "$tarball_path" "$external_hash"
 #   $AGENT_TOOLSDIRECTORY/copilot-cli/<version>/<arch>.complete
 # Mirrors the conventions used by install-awf.sh and install-codeql-bundle.sh.
 copilot_toolcache_path="$AGENT_TOOLSDIRECTORY/copilot-cli/$copilot_version/$arch"
-mkdir -p "$copilot_toolcache_path/bin"
+if [[ -f "$copilot_toolcache_path.complete" && -d "$copilot_toolcache_path" ]]; then
+    exit 0
+fi
+mkdir -p "$build_stage/payload/bin"
 
 echo "Installing GitHub Copilot CLI v$copilot_version into $copilot_toolcache_path..."
-tar -xzf "$tarball_path" -C "$copilot_toolcache_path/bin"
+tar -xzf "$tarball_path" --no-same-owner --no-same-permissions -C "$build_stage/payload/bin"
+publish_build_toolcache_entry "$HELPER_SCRIPTS" "$build_stage/payload" "$copilot_toolcache_path"
 rm -f "$tarball_path"
 
 # Mark the tool-cache entry complete so @actions/tool-cache#find returns it.

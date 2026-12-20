@@ -3,6 +3,10 @@
   hosts: ubuntu2404_builders
   gather_facts: true
   become: false  # Role内で適切に制御
+  environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
+    RUNNER_TOOL_CACHE: "{{ agent_tools_directory }}"
+    PATH: "{{ _protected_path | default('/usr/sbin:/usr/bin') }}"
   
   vars_files:
     - ../group_vars/all.yml
@@ -10,6 +14,10 @@
     - ../group_vars/toolset_2404.yml
   
   pre_tasks:
+    - name: Verify the system tools directory before any changes
+      ansible.builtin.import_tasks: ../roles/system_base/tasks/require_protected_opt.yml
+      tags: [always]
+
     - name: Verify SSH connectivity
       ansible.builtin.ping:
     

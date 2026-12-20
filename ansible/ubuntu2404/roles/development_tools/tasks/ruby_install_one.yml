@@ -54,7 +54,6 @@
     _ruby_selected_tag: "ruby-{{ _ruby_selected_version }}"
     _ruby_asset_name: "ruby-{{ _ruby_selected_version }}-ubuntu-{{ ruby_platform_version }}-{{ ruby_arch }}.tar.gz"
     _ruby_version_dir: "{{ ruby_toolcache_dir }}/{{ _ruby_selected_version }}"
-    _ruby_archive_path: "/tmp/{{ _ruby_asset_name }}"
     _ruby_complete_path: "{{ _ruby_version_dir }}/{{ ruby_arch }}.complete"
 
 - name: Fail if Ruby version spec matched no release tags
@@ -89,35 +88,113 @@
     msg: "ruby-builder release '{{ _ruby_selected_tag }}' is missing asset '{{ _ruby_asset_name }}'"
   when: _ruby_asset is not mapping or (_ruby_download_url | length == 0)
 
-- name: Create Ruby version directory
-  ansible.builtin.file:
+- name: Inspect the Ruby version path without following links
+  ansible.builtin.stat:
     path: "{{ _ruby_version_dir }}"
-    state: directory
-    mode: '0755'
+    follow: false
+  register: _ruby_version_path
   become: true
 
-- name: Download Ruby toolcache archive (public GitHub Releases URL)
-  ansible.builtin.get_url:
-    url: "{{ _ruby_download_url }}"
-    dest: "{{ _ruby_archive_path }}"
-    mode: '0644'
-    force: false
-  register: _ruby_download
-  retries: 5
-  delay: 2
-  until: _ruby_download is succeeded
-  become: true
+- name: Reject unsafe Ruby version paths
+  ansible.builtin.fail:
+    msg: "Ruby version path must be a directory or absent and must not be a symlink: {{ _ruby_version_dir }}"
+  when: >-
+    (_ruby_version_path.stat.islnk | default(false)) or
+    ((_ruby_version_path.stat.exists | default(false)) and
+     not (_ruby_version_path.stat.isdir | default(false)))
 
-- name: Extract Ruby archive into toolcache
-  ansible.builtin.unarchive:
-    src: "{{ _ruby_archive_path }}"
-    dest: "{{ _ruby_version_dir }}"
-    remote_src: true
-  become: true
-
-- name: Create toolcache complete marker
-  ansible.builtin.file:
+- name: Inspect the existing Ruby completion marker
+  ansible.builtin.stat:
     path: "{{ _ruby_complete_path }}"
-    state: touch
-    mode: '0644'
+    follow: false
+    get_checksum: false
+  register: _ruby_complete
   become: true
+
+- name: Reject an incomplete existing Ruby installation
+  ansible.builtin.assert:
+    that:
+      - _ruby_complete.stat.isreg | default(false)
+      - not (_ruby_complete.stat.islnk | default(false))
+    fail_msg: "An incomplete Ruby installation exists. Restore a trusted cache before retrying."
+  when: _ruby_version_path.stat.exists | default(false)
+
+- name: Install Ruby into the protected toolcache
+  when: not (_ruby_version_path.stat.exists | default(false))
+  become: true
+  block:
+    - name: Create private Ruby staging directory
+      ansible.builtin.tempfile:
+        state: directory
+        path: /opt
+        prefix: .build-ruby-
+      register: _ruby_stage
+
+    - name: Create the Ruby extraction directory
+      ansible.builtin.file:
+        path: "{{ _ruby_stage.path }}/extracted"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Download Ruby archive to private staging
+      ansible.builtin.get_url:
+        url: "{{ _ruby_download_url }}"
+        dest: "{{ _ruby_stage.path }}/{{ _ruby_asset_name }}"
+        mode: '0600'
+      register: _ruby_download
+      retries: 5
+      delay: 2
+      until: _ruby_download is succeeded
+
+    - name: Extract Ruby archive into private staging
+      ansible.builtin.unarchive:
+        src: "{{ _ruby_stage.path }}/{{ _ruby_asset_name }}"
+        dest: "{{ _ruby_stage.path }}/extracted"
+        remote_src: true
+        extra_opts:
+          - --no-same-owner
+          - --no-same-permissions
+
+    - name: Verify the extracted Ruby tree
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - "{{ helper_script_folder }}/check-build-toolcache.py"
+          - "{{ _ruby_stage.path }}/extracted"
+      changed_when: false
+
+    - name: Inspect the staged Ruby completion marker
+      ansible.builtin.stat:
+        path: "{{ _ruby_stage.path }}/extracted/{{ ruby_arch }}.complete"
+        follow: false
+        get_checksum: false
+      register: _ruby_staged_marker
+
+    - name: Require an absent staged Ruby completion marker
+      ansible.builtin.assert:
+        that:
+          - not (_ruby_staged_marker.stat.exists | default(false))
+
+    - name: Create the staged Ruby completion marker
+      ansible.builtin.file:
+        path: "{{ _ruby_stage.path }}/extracted/{{ ruby_arch }}.complete"
+        state: touch
+        mode: '0644'
+
+    - name: Publish the Ruby installation
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/mv
+          - -T
+          - --
+          - "{{ _ruby_stage.path }}/extracted"
+          - "{{ _ruby_version_dir }}"
+  always:
+    - name: Remove private Ruby staging
+      ansible.builtin.file:
+        path: "{{ _ruby_stage.path }}"
+        state: absent
+      when: _ruby_stage.path is defined

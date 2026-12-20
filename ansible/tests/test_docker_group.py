@@ -1,5 +1,6 @@
 """Regression checks for Docker group stability during Ubuntu provisioning."""
 
+import ast
 import configparser
 import os
 from pathlib import Path
@@ -105,8 +106,17 @@ class DockerGroupConfiguration(unittest.TestCase):
         handlers = HANDLERS.read_text(encoding="utf-8")
         self.assertIn("container_tools_restart_services: false", defaults)
         self.assertIn('container_tools_runner_service_name: ""', defaults)
+        self.assertIn("container_tools_configure_runner_toolcache: true", defaults)
+        discover = self.task(tasks, "Find installed GitHub Actions runner services")
+        require = self.task(tasks, "Require an unambiguous runner service selection")
+        select = self.task(tasks, "Select the runner service")
+        self.assertIn("ansible_facts.services", discover)
+        self.assertIn("_runner_service_candidates", discover)
+        self.assertIn("container_tools_runner_service_name in _runner_service_candidates", require)
+        self.assertIn("_runner_service_name", select)
         gate = self.task(tasks, "Check whether runner service restarts are authorized")
         self.assertIn("container_tools_restart_services | bool", gate)
+        self.assertIn("_runner_service_name", gate)
         self.assertIn("is match(", gate)
         self.assertIn("actions[.]runner[.]", gate)
         self.assertIn("is search('@[.]service$')", gate)
@@ -129,15 +139,22 @@ class DockerGroupConfiguration(unittest.TestCase):
             self.assertIn("state: restarted", handler)
             self.assertIn("listen: Restart Docker and GitHub Actions runner after group changes", handler)
         self.assertIn("name: docker.service", docker)
-        self.assertIn('name: "{{ container_tools_runner_service_name }}"', runner)
+        self.assertIn('name: "{{ _runner_service_name }}"', runner)
         self.assertLess(handlers.index(docker), handlers.index(runner))
+        toolcache = self.task(handlers, "Restart GitHub Actions runner after toolcache changes")
+        self.assertIn('name: "{{ _runner_service_name }}"', toolcache)
+        self.assertIn("_docker_runner_restart_allowed | default(false) | bool", toolcache)
+        self.assertIn("_docker_runner_group_with_restart.changed | default(false)", toolcache)
 
 
 @unittest.skipIf(yaml is None, "PyYAML and Jinja2 are required")
 class DockerRunnerConditions(unittest.TestCase):
-    def test_membership_and_notification_conditions(self):
+    def test_service_selection_and_restart_conditions(self):
         tasks = yaml.safe_load(ROLE.read_text(encoding="utf-8"))
         by_name = {task["name"]: task for task in tasks}
+        discover = by_name["Find installed GitHub Actions runner services"]
+        require = by_name["Require an unambiguous runner service selection"]
+        select = by_name["Select the runner service"]
         gate = by_name["Check whether runner service restarts are authorized"]
         notify = by_name["Add the existing runner to the Docker group with restart notifications"]
         quiet = by_name["Add the existing runner to the Docker group without restarting services"]
@@ -149,6 +166,7 @@ class DockerRunnerConditions(unittest.TestCase):
         engine.tests["search"] = lambda value, pattern: re.search(pattern, value) is not None
         engine.tests["skipped"] = lambda value: value.get("skipped", False)
         engine.filters["bool"] = bool
+        engine.filters["dict2items"] = lambda value: [{"key": k, "value": v} for k, v in value.items()]
 
         def condition(expression, variables):
             return bool(engine.compile_expression(expression)(**variables))
@@ -159,43 +177,55 @@ class DockerRunnerConditions(unittest.TestCase):
                 conditions = [conditions]
             return all(condition(expression, variables) for expression in conditions)
 
-        service = "actions.runner.example-repo.agent.service"
+        def render_fact(task, key, variables):
+            template = task["ansible.builtin.set_fact"][key]
+            return engine.from_string(template).render(**variables).strip()
+
+        first = "actions.runner.example.agent1.service"
+        second = "actions.runner.example.agent2.service"
         template = "actions.runner.example@.service"
         cases = (
-            (True, True, service, True, True, False, False),
-            (True, False, service, True, False, True, True),
-            (False, True, service, True, False, False, False),
-            (True, True, "actions.runner.*.service", True, False, True, True),
-            (True, True, "actions.runner.missing.service", True, False, True, True),
-            (True, True, template, True, False, True, True),
-            (True, True, service, False, True, False, False),
+            # services, configured name, restart opt-in, account, valid, selected, allowed
+            ([], "", True, True, True, "", False),
+            ([first, template, "docker.service"], "", True, True, True, first, True),
+            ([first], "", False, True, True, first, False),
+            ([first, second], "", True, True, False, "", False),
+            ([first, second], second, True, True, True, second, True),
+            ([first], "actions.runner.missing.service", True, True, False, "", False),
+            ([first], "actions.runner.*.service", True, True, False, "", False),
+            ([first], first, True, False, True, first, True),
         )
-        for exists, opt_in, unit, changed, expect_notify, expect_quiet, expect_warning in cases:
-            with self.subTest(exists=exists, opt_in=opt_in, unit=unit, changed=changed):
+        for services, configured, opt_in, exists, valid, unit, allowed in cases:
+            with self.subTest(services=services, configured=configured, opt_in=opt_in, exists=exists):
                 variables = {
                     "ansible_check_mode": False,
                     "ansible_facts": {
                         "getent_passwd": {"gha-runner": ["x", "1001"] if exists else None},
-                        "services": {service: {}, template: {}},
+                        "services": dict.fromkeys(services, {}),
                     },
                     "container_tools_restart_services": opt_in,
-                    "container_tools_runner_service_name": unit,
+                    "container_tools_configure_runner_toolcache": True,
+                    "container_tools_runner_service_name": configured,
+                    "_docker_runner_group_with_restart": {"changed": False, "skipped": not (exists and allowed)},
+                    "_docker_runner_group_without_restart": {"changed": False},
                 }
-                rendered = engine.from_string(
-                    gate["ansible.builtin.set_fact"]["_docker_runner_restart_allowed"]
-                ).render(**variables)
-                variables["_docker_runner_restart_allowed"] = rendered.strip() == "True"
-                self.assertEqual(selected(notify, variables), expect_notify)
-                self.assertEqual(selected(quiet, variables), expect_quiet)
-                variables["_docker_runner_group_with_restart"] = {
-                    "changed": expect_notify and changed, "skipped": not expect_notify
-                }
-                variables["_docker_runner_group_without_restart"] = {
-                    "changed": expect_quiet and changed
-                }
+                candidates = ast.literal_eval(render_fact(discover, "_runner_service_candidates", variables))
+                variables["_runner_service_candidates"] = candidates
+                valid_selection = all(condition(expr, variables) for expr in require["ansible.builtin.assert"]["that"])
+                self.assertEqual(valid_selection, valid)
+                if not valid:
+                    continue
+                selected_unit = render_fact(select, "_runner_service_name", variables)
+                self.assertEqual(selected_unit, unit)
+                variables["_runner_service_name"] = selected_unit
+                restart_allowed = render_fact(gate, "_docker_runner_restart_allowed", variables) == "True"
+                self.assertEqual(restart_allowed, allowed)
+                variables["_docker_runner_restart_allowed"] = restart_allowed
+                self.assertEqual(selected(notify, variables), exists and allowed)
+                self.assertEqual(selected(quiet, variables), exists and not allowed)
                 self.assertEqual(selected(warn_missing, variables), not exists)
-                self.assertEqual(selected(warn_restart, variables), expect_warning)
-                self.assertEqual(selected(warn_unchanged, variables), expect_notify and not changed)
+                self.assertEqual(selected(warn_restart, variables), opt_in and not allowed)
+                self.assertEqual(selected(warn_unchanged, variables), exists and allowed)
 
 
 @unittest.skipUnless(shutil.which("bash"), "Bash is unavailable")

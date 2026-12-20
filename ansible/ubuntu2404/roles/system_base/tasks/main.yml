@@ -1,6 +1,9 @@
 ---
 # system_base role - Phase 1: Base system setup
 
+- name: Verify the system tools directory before provisioning
+  ansible.builtin.import_tasks: require_protected_opt.yml
+
 - name: Resolve runner-images source paths from the repository checkout
   ansible.builtin.set_fact:
     runner_images_root: "{{ playbook_dir }}/../../.."
@@ -11,7 +14,10 @@
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
-    mode: '0777'
+    follow: false
+    owner: root
+    group: root
+    mode: '0755'
   loop:
     - "{{ image_folder }}"
     - "{{ helper_script_folder }}"
@@ -82,13 +88,6 @@
     path: "{{ installer_script_folder }}/configure-apt-sources.sh"
     regexp: '^([ \t]*)(cp -f [^\n]+ /etc/cloud/templates/[^\n]+)$'
     replace: '\g<1>if [[ -d /etc/cloud/templates ]]; then \g<2>; fi'
-  become: true
-
-- name: Make toolcache directory creation safe in configure-environment.sh
-  ansible.builtin.replace:
-    path: "{{ installer_script_folder }}/configure-environment.sh"
-    regexp: '^(\s*)mkdir\s+\$\{?AGENT_TOOLSDIRECTORY\}?\s*$'
-    replace: '\g<1>mkdir -p $AGENT_TOOLSDIRECTORY'
   become: true
 
 - name: Make invoke_tests symlink creation safe in configure-environment.sh

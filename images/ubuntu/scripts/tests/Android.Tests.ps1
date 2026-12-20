@@ -1,17 +1,21 @@
 Describe "Android" -Skip:(Test-IsArm64) {
+    function Get-AndroidSDKRoot {
+        if ($env:ANDROID_SDK_ROOT) { return $env:ANDROID_SDK_ROOT }
+        if ($env:ANDROID_HOME) { return $env:ANDROID_HOME }
+        return "/usr/local/lib/android/sdk"
+    }
+
     function Get-AndroidPackages {
         <#
         .SYNOPSIS
             This function returns a list of available Android packages.
 
         .DESCRIPTION
-            The Get-AndroidPackages function checks if a list of packages is already available in a file.
-            If not, it uses the sdkmanager to generate a list of available packages and saves it to a file.
-            It then returns the content of this file.
+            The function queries sdkmanager for available packages without changing the SDK.
 
         .PARAMETER SDKRootPath
             The root path of the Android SDK installation.
-            If not specified, the function uses the ANDROID_HOME environment variable.
+            If not specified, the function uses the configured Android SDK root.
 
         .EXAMPLE
             Get-AndroidPackages -SDKRootPath "/usr/local/lib/android/sdk"
@@ -27,23 +31,18 @@ Describe "Android" -Skip:(Test-IsArm64) {
         )
 
         if (-not $SDKRootPath) {
-            $SDKRootPath = $env:ANDROID_HOME
+            $SDKRootPath = Get-AndroidSDKRoot
         }
 
-        $packagesListFile = "$SDKRootPath/packages-list.txt"
-
-        if (-not (Test-Path -Path $packagesListFile -PathType Leaf)) {
-            (/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --list --verbose 2>&1) |
-                Where-Object { $_ -Match "^[^\s]" } |
-                Where-Object { $_ -NotMatch "^(Loading |Info: Parsing |---|\[=+|Installed |Available )" } |
-                Where-Object { $_ -NotMatch "^[^;]*$" } |
-                Out-File -FilePath $packagesListFile
-
-            Write-Host "Android packages list:"
-            Get-Content $packagesListFile
+        $sdkmanager = Join-Path $SDKRootPath "cmdline-tools/latest/bin/sdkmanager"
+        $packages = & $sdkmanager "--sdk_root=$SDKRootPath" --list --verbose 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "Unable to list Android SDK packages."
         }
-
-        return Get-Content $packagesListFile
+        return $packages |
+            Where-Object { $_ -Match "^[^\s]" } |
+            Where-Object { $_ -NotMatch "^(Loading |Info: Parsing |---|\[=+|Installed |Available )" } |
+            Where-Object { $_ -NotMatch "^[^;]*$" }
     }
 
     # Skip discovery-time setup on arm64 where Android SDK isn't installed; the Describe is skipped anyway.
@@ -53,8 +52,9 @@ Describe "Android" -Skip:(Test-IsArm64) {
         [int]$platformMinVersion = (Get-ToolsetContent).android.platform_min_version
         [version]$buildToolsMinVersion = (Get-ToolsetContent).android.build_tools_min_version
         [array]$ndkVersions = (Get-ToolsetContent).android.ndk.versions
+        $sdkRoot = Get-AndroidSDKRoot
         $ndkFullVersions = $ndkVersions |
-            ForEach-Object { (Get-ChildItem "/usr/local/lib/android/sdk/ndk/${_}.*" |
+            ForEach-Object { (Get-ChildItem "$sdkRoot/ndk/${_}.*" |
             Select-Object -Last 1).Name } | ForEach-Object { "ndk/${_}" }
         # Platforms starting with a letter are the preview versions, which is not installed on the image
         $platformVersionsList = ($androidSdkManagerPackages |
@@ -88,7 +88,7 @@ Describe "Android" -Skip:(Test-IsArm64) {
         $testCases = @(
             @{
                 PackageName = "Command-line tools"
-                Sdkmanager = "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+                    Sdkmanager = "$(Get-AndroidSDKRoot)/cmdline-tools/latest/bin/sdkmanager"
             }
         )
 
@@ -103,7 +103,7 @@ Describe "Android" -Skip:(Test-IsArm64) {
         It "<PackageName>" -TestCases $testCases {
             # Convert 'cmake;3.6.4111459' -> 'cmake/3.6.4111459'
             $PackageName = $PackageName.Replace(";", "/")
-            $targetPath = Join-Path $env:ANDROID_HOME $PackageName
+            $targetPath = Join-Path (Get-AndroidSDKRoot) $PackageName
             $targetPath | Should -Exist
         }
     }

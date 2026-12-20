@@ -4,6 +4,12 @@
 ##  Desc:  Configure system and environment
 ################################################################################
 
+# Recheck before changing the environment, including on Ansible runs.
+source "$HELPER_SCRIPTS/check-opt-permissions.sh"
+validate_system_directories || exit 1
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
+
 # Source the helpers for use with the script
 source $HELPER_SCRIPTS/os.sh
 source $HELPER_SCRIPTS/etc-environment.sh
@@ -38,12 +44,9 @@ EOF
 # Add localhost alias to ::1 IPv6
 sed -i 's/::1 ip6-localhost ip6-loopback/::1     localhost ip6-localhost ip6-loopback/g' /etc/hosts
 
-# Prepare directory and env variable for toolcache
-AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
-mkdir $AGENT_TOOLSDIRECTORY
-set_etc_environment_variable "AGENT_TOOLSDIRECTORY" "${AGENT_TOOLSDIRECTORY}"
-set_etc_environment_variable "RUNNER_TOOL_CACHE" "${AGENT_TOOLSDIRECTORY}"
-chmod -R 777 $AGENT_TOOLSDIRECTORY
+# Jobs use a separate cache. Privileged installers set their own build path.
+set_etc_environment_variable "AGENT_TOOLSDIRECTORY" "/opt/runner-toolcache"
+set_etc_environment_variable "RUNNER_TOOL_CACHE" "/opt/runner-toolcache"
 
 # https://github.com/actions/runner-images/issues/15108
 # Ubuntu 26.04 no longer reads /etc/sysctl.conf, so kernel parameters go to a sysctl.d drop-in
@@ -96,9 +99,32 @@ mkdir -p "$(dirname "$grub_dropin")"
 echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT rootflags=nobarrier,data=writeback,journal_async_commit,commit=30"' | tee "$grub_dropin"
 update-grub
 
-# Create symlink for tests running
-chmod +x $HELPER_SCRIPTS/invoke-tests.sh
-ln -s $HELPER_SCRIPTS/invoke-tests.sh /usr/local/bin/invoke_tests
+# Create the test command only in a protected directory.
+validate_opt_directory /usr/local/bin
+validate_build_toolcache_stage "$HELPER_SCRIPTS" "$HELPER_SCRIPTS"
+invoke_tests_target="$HELPER_SCRIPTS/invoke-tests.sh"
+invoke_tests_link=/usr/local/bin/invoke_tests
+if [[ -L "$invoke_tests_target" || ! -f "$invoke_tests_target" ||
+      $(stat -c '%u:%h' -- "$invoke_tests_target") != 0:1 ]]; then
+    echo "Unexpected test helper: $invoke_tests_target" >&2
+    exit 1
+fi
+if [[ -L "$invoke_tests_link" ]]; then
+    if [[ $(stat -c '%u:%h' -- "$invoke_tests_link") != 0:1 ||
+          $(readlink -- "$invoke_tests_link") != "$invoke_tests_target" ]]; then
+        echo "Unexpected test command link: $invoke_tests_link" >&2
+        exit 1
+    fi
+elif [[ -e "$invoke_tests_link" ]]; then
+    echo "Refusing to replace a non-symlink: $invoke_tests_link" >&2
+    exit 1
+fi
+if [[ $(stat -c '%a' -- "$invoke_tests_target") != 755 ]]; then
+    chmod 0755 -- "$invoke_tests_target"
+fi
+if [[ ! -L "$invoke_tests_link" ]]; then
+    ln -sT -- "$invoke_tests_target" "$invoke_tests_link"
+fi
 
 # Disable motd updates metadata
 sed -i 's/ENABLED=1/ENABLED=0/g' /etc/default/motd-news

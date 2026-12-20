@@ -1,0 +1,198 @@
+---
+- name: Recheck the selected runner service identity
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/systemctl
+      - show
+      - "{{ _runner_service_name }}"
+      - --property=User
+      - --property=WorkingDirectory
+  become: true
+  register: _runtime_runner_unit
+  changed_when: false
+
+- name: Require the previously verified runner service
+  ansible.builtin.assert:
+    that:
+      - "'User=gha-runner' in _runtime_runner_unit.stdout_lines"
+      - "('WorkingDirectory=' ~ _runner_working_directory) in _runtime_runner_unit.stdout_lines"
+    fail_msg: "The runner service identity or working directory has changed."
+
+- name: Inspect the runner environment file as the runner
+  ansible.builtin.stat:
+    path: "{{ _runner_working_directory }}/.env"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  become: true
+  become_user: gha-runner
+  register: _runtime_runner_file
+
+- name: Require a regular runner environment file
+  ansible.builtin.assert:
+    that:
+      - _runtime_runner_file.stat.isreg | default(false)
+      - not (_runtime_runner_file.stat.islnk | default(false))
+      - (_runtime_runner_file.stat.nlink | default(0)) == 1
+    fail_msg: "The runner environment file is unsafe."
+
+- name: Inspect installed canonical tool directories
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - /usr/local/lib/android/sdk
+    - /usr/local/share/vcpkg
+    - /opt/actionarchivecache
+  become: true
+  register: _runtime_canonical_tools
+
+- name: Read system environment without logging secrets
+  ansible.builtin.slurp:
+    src: /etc/environment
+  become: true
+  register: _runtime_system_environment
+  no_log: true
+
+- name: Read existing runner environment without logging secrets
+  ansible.builtin.slurp:
+    src: "{{ _runner_working_directory }}/.env"
+  become: true
+  become_user: gha-runner
+  register: _runtime_existing_environment
+  no_log: true
+
+- name: Select only managed runtime environment entries
+  ansible.builtin.set_fact:
+    _runtime_managed_pattern: '^(ANDROID_SDK_ROOT|ANDROID_HOME|ANDROID_NDK|ANDROID_NDK_HOME|ANDROID_NDK_ROOT|ANDROID_NDK_LATEST_HOME|VCPKG_ROOT|VCPKG_INSTALLATION_ROOT|ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE)='
+    _runtime_settings: {}
+  no_log: true
+
+- name: Select managed entries from system and runner environments
+  ansible.builtin.set_fact:
+    _runtime_system_lines: "{{ (_runtime_system_environment.content | b64decode).splitlines() | select('match', _runtime_managed_pattern) | list }}"
+    _runtime_existing_lines: "{{ (_runtime_existing_environment.content | b64decode).splitlines() | select('match', _runtime_managed_pattern) | list }}"
+  no_log: true
+
+- name: Record managed system environment entries
+  ansible.builtin.set_fact:
+    _runtime_settings: >-
+      {{ _runtime_settings | combine({item.split('=', 1)[0]: item.split('=', 1)[1] | trim('"')}) }}
+  loop: "{{ _runtime_system_lines }}"
+  no_log: true
+
+- name: Reject duplicate managed environment entries
+  ansible.builtin.assert:
+    that:
+      - _runtime_settings | length == _runtime_system_lines | length
+      - >-
+        (_runtime_existing_lines | map('regex_replace', '=.*$', '') | unique | list | length)
+        == (_runtime_existing_lines | length)
+    fail_msg: "Managed environment entries must be unique."
+  no_log: true
+
+- name: Validate Android runtime settings
+  ansible.builtin.assert:
+    that:
+      - _runtime_settings.ANDROID_SDK_ROOT | default('') is match('^/opt/runner-android-sdk/[0-9a-f]{64}$')
+      - _runtime_settings.ANDROID_HOME | default('') == _runtime_settings.ANDROID_SDK_ROOT
+      - _runtime_settings.ANDROID_NDK | default('') is match('^' ~ _runtime_settings.ANDROID_SDK_ROOT ~ '/ndk/[0-9]+([.][0-9]+)*$')
+      - _runtime_settings.ANDROID_NDK_HOME | default('') == _runtime_settings.ANDROID_NDK
+      - _runtime_settings.ANDROID_NDK_ROOT | default('') == _runtime_settings.ANDROID_NDK
+      - _runtime_settings.ANDROID_NDK_LATEST_HOME | default('') is match('^' ~ _runtime_settings.ANDROID_SDK_ROOT ~ '/ndk/[0-9]+([.][0-9]+)*$')
+  when: _runtime_canonical_tools.results[0].stat.isdir | default(false)
+  no_log: true
+
+- name: Validate vcpkg and action cache runtime settings
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (_runtime_canonical_tools.results[1].stat.isdir | default(false)) or
+        ((_runtime_settings.VCPKG_ROOT | default('')) == '/opt/runner-vcpkg-current' and
+         (_runtime_settings.VCPKG_INSTALLATION_ROOT | default('')) == '/opt/runner-vcpkg-current')
+      - >-
+        not (_runtime_canonical_tools.results[2].stat.isdir | default(false)) or
+        (_runtime_settings.ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE | default('')) == '/opt/runner-actionarchivecache'
+      - >-
+        (_runtime_canonical_tools.results[0].stat.isdir | default(false)) or
+        not (_runtime_settings.keys() | select('match', '^ANDROID_') | list | length)
+      - >-
+        (_runtime_canonical_tools.results[1].stat.isdir | default(false)) or
+        not (_runtime_settings.keys() | select('match', '^VCPKG_') | list | length)
+      - >-
+        (_runtime_canonical_tools.results[2].stat.isdir | default(false)) or
+        'ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE' not in _runtime_settings
+  no_log: true
+
+- name: Validate previously managed runner environment values
+  ansible.builtin.assert:
+    that:
+      - >-
+        item is match('^(ANDROID_SDK_ROOT|ANDROID_HOME)=("/usr/local/lib/android/sdk"|/usr/local/lib/android/sdk|"/opt/runner-android-sdk/[0-9a-f]{64}"|/opt/runner-android-sdk/[0-9a-f]{64})$') or
+        item is match('^(ANDROID_NDK|ANDROID_NDK_HOME|ANDROID_NDK_ROOT|ANDROID_NDK_LATEST_HOME)=("?/usr/local/lib/android/sdk|"?/opt/runner-android-sdk/[0-9a-f]{64})/ndk/[0-9]+([.][0-9]+)*"?$') or
+        item is match('^(VCPKG_ROOT|VCPKG_INSTALLATION_ROOT)=("?/usr/local/share/vcpkg"?|"?/opt/runner-vcpkg-current"?)$') or
+        item is match('^ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=("?/opt/actionarchivecache"?|"?/opt/runner-actionarchivecache"?)$')
+  loop: "{{ _runtime_existing_lines }}"
+  no_log: true
+
+- name: Inspect the vcpkg runtime pointer
+  ansible.builtin.stat:
+    path: /opt/runner-vcpkg-current
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  become: true
+  register: _runtime_vcpkg_pointer
+  when: _runtime_canonical_tools.results[1].stat.isdir | default(false)
+
+- name: Require a protected vcpkg runtime pointer
+  ansible.builtin.assert:
+    that:
+      - _runtime_vcpkg_pointer.stat.islnk | default(false)
+      - (_runtime_vcpkg_pointer.stat.uid | default(-1)) == 0
+      - (_runtime_vcpkg_pointer.stat.lnk_source | default('')) is match('^/opt/runner-vcpkg/[0-9a-f]{64}$')
+  when: _runtime_canonical_tools.results[1].stat.isdir | default(false)
+  no_log: true
+
+- name: Inspect Android runtime directories as the runner
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - "{{ _runtime_settings.ANDROID_SDK_ROOT }}"
+    - "{{ _runtime_settings.ANDROID_NDK }}"
+    - "{{ _runtime_settings.ANDROID_NDK_LATEST_HOME }}"
+  become: true
+  become_user: gha-runner
+  register: _runtime_android_paths
+  when: _runtime_canonical_tools.results[0].stat.isdir | default(false)
+  no_log: true
+
+- name: Require Android runtime directories
+  ansible.builtin.assert:
+    that:
+      - item.stat.isdir | default(false)
+      - not (item.stat.islnk | default(false))
+  loop: "{{ _runtime_android_paths.results | default([]) }}"
+  when: _runtime_canonical_tools.results[0].stat.isdir | default(false)
+  no_log: true
+
+- name: Set managed runtime settings in the runner environment
+  ansible.builtin.lineinfile:
+    path: "{{ _runner_working_directory }}/.env"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+    mode: '0600'
+  loop: "{{ _runtime_settings | dict2items }}"
+  become: true
+  become_user: gha-runner
+  no_log: true
+  notify: Restart GitHub Actions runner after toolcache changes

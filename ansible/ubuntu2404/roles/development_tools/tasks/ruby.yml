@@ -33,11 +33,43 @@
     agent_tools_directory: "/opt/hostedtoolcache"
     ruby_toolcache_dir: "/opt/hostedtoolcache/Ruby"
 
+- name: Inspect the toolcache root without following links
+  ansible.builtin.stat:
+    path: "{{ agent_tools_directory }}"
+    follow: false
+  register: _ruby_toolcache_root
+  become: true
+
+- name: Reject unsafe toolcache roots
+  ansible.builtin.fail:
+    msg: "Toolcache root must be a directory and must not be a symlink: {{ agent_tools_directory }}"
+  when: >-
+    (_ruby_toolcache_root.stat.islnk | default(false)) or
+    not (_ruby_toolcache_root.stat.isdir | default(false))
+
+- name: Inspect the Ruby toolcache directory without following links
+  ansible.builtin.stat:
+    path: "{{ ruby_toolcache_dir }}"
+    follow: false
+  register: _ruby_toolcache_path
+  become: true
+
+- name: Reject unsafe Ruby toolcache directories
+  ansible.builtin.fail:
+    msg: "Ruby toolcache must be a directory or absent and must not be a symlink: {{ ruby_toolcache_dir }}"
+  when: >-
+    (_ruby_toolcache_path.stat.islnk | default(false)) or
+    ((_ruby_toolcache_path.stat.exists | default(false)) and
+     not (_ruby_toolcache_path.stat.isdir | default(false)))
+
 - name: Ensure Ruby toolcache directory exists
   ansible.builtin.file:
     path: "{{ ruby_toolcache_dir }}"
     state: directory
-    mode: '0777'
+    owner: root
+    group: root
+    mode: '0755'
+    follow: false
   become: true
 
 - name: Install rubygems from toolset
