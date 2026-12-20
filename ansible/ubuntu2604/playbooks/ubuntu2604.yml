@@ -3,6 +3,10 @@
   hosts: ubuntu2604_builders
   gather_facts: true
   become: false
+  environment:
+    AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
+    RUNNER_TOOL_CACHE: "{{ agent_tools_directory }}"
+    PATH: "{{ _protected_path | default('/usr/sbin:/usr/bin') }}"
 
   vars_files:
     - ../group_vars/all.yml

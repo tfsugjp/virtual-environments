@@ -19,8 +19,12 @@ if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
 fi
 
 # Source the helpers for use with the script
-source $HELPER_SCRIPTS/os.sh
-source $HELPER_SCRIPTS/install.sh
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
+source "$HELPER_SCRIPTS/os.sh"
+source "$HELPER_SCRIPTS/install.sh"
+build_stage=$(create_build_toolcache_stage)
+trap 'rm -rf -- "$build_stage"' EXIT
 
 apt-get install ruby-full
 
@@ -56,20 +60,22 @@ for toolset_version in ${toolset_versions[@]}; do
     fi
     ruby_version_path="$ruby_path/$ruby_version"
 
-    echo "Create Ruby $ruby_version directory..."
-    ensure_ruby_directory "$ruby_version_path"
+    if [[ -f "$ruby_version_path/$arch.complete" && -d "$ruby_version_path/$arch" ]]; then
+        echo "Ruby $ruby_version is already installed."
+        continue
+    fi
 
     echo "Downloading tar archive $package_tar_name"
-    package_archive_path=$(download_with_retry "$download_url")
+    package_stage=$(mktemp -d "$build_stage/ruby.XXXXXXXX")
+    package_archive_path=$(download_with_retry "$download_url" "$package_stage/archive")
 
-    echo "Expand '$package_tar_name' to the '$ruby_version_path' folder"
-    tar xf "$package_archive_path" -C "$ruby_version_path"
+    echo "Expand '$package_tar_name' to a private staging directory"
+    mkdir "$package_stage/payload"
+    tar -xf "$package_archive_path" --no-same-owner --no-same-permissions -C "$package_stage/payload"
+    validate_build_toolcache_stage "$HELPER_SCRIPTS" "$package_stage"
 
-    complete_file_path="$ruby_version_path/$arch.complete"
-    if [[ ! -f $complete_file_path ]]; then
-        echo "Create complete file"
-        touch $complete_file_path
-    fi
+    touch "$package_stage/payload/$arch.complete"
+    publish_build_toolcache_entry "$HELPER_SCRIPTS" "$package_stage/payload" "$ruby_version_path"
 done
 
 invoke_tests "Tools" "Ruby"
