@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/bash -e
 ################################################################################
 ##  File: build-toolcache.sh
 ##  Desc: Prepare the root-owned cache and private installer staging directories
