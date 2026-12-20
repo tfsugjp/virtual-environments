@@ -160,6 +160,11 @@ class PowerShellInstall(unittest.TestCase):
     def calls(self):
         return self.log.read_text(encoding="utf-8") if self.log.exists() else ""
 
+    def create_install_directory(self):
+        self.install.mkdir(parents=True)
+        for directory in (self.install.parent.parent, self.install.parent, self.install):
+            directory.chmod(0o755)
+
     def assert_success(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(list(self.opt.glob(".powershell.*")), [])
@@ -172,7 +177,7 @@ class PowerShellInstall(unittest.TestCase):
         self.assertEqual(self.link.readlink(), self.executable)
 
     def test_canonical_relative_link_is_preserved(self):
-        self.install.mkdir(parents=True)
+        self.create_install_directory()
         target = os.path.relpath(self.executable, self.link.parent)
         self.link.symlink_to(target)
         self.assert_success(self.run_installer(ARCH="arm64", RELEASE="24"))
@@ -189,7 +194,7 @@ class PowerShellInstall(unittest.TestCase):
         self.assertEqual(self.link.read_text(encoding="utf-8"), "keep")
 
     def test_unsafe_ancestor_and_existing_tree_fail_before_download(self):
-        self.install.mkdir(parents=True)
+        self.create_install_directory()
         self.executable.write_text("keep", encoding="utf-8")
         self.opt.chmod(0o777)
         self.assertNotEqual(self.run_installer().returncode, 0)
@@ -209,7 +214,7 @@ class PowerShellInstall(unittest.TestCase):
         self.assertEqual(list(self.opt.glob(".powershell.*")), [])
 
     def test_publish_failure_restores_previous_installation(self):
-        self.install.mkdir(parents=True)
+        self.create_install_directory()
         self.executable.write_text("previous", encoding="utf-8")
         self.assertNotEqual(self.run_installer(FAIL_PUBLISH="1").returncode, 0)
         self.assertEqual(self.executable.read_text(encoding="utf-8"), "previous")
