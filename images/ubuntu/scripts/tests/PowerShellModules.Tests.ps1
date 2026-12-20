@@ -41,13 +41,27 @@ Describe "AzureModules" {
                             $moduleName
                         )
 
+                        $ErrorActionPreference = "Stop"
                         $env:PSModulePath = "${modulePath}:${env:PSModulePath}"
-                        (Get-Module -ListAvailable -Name $moduleName).Version.ToString()
+                        $moduleRoot = [System.IO.Path]::GetFullPath($modulePath).TrimEnd(
+                            [System.IO.Path]::DirectorySeparatorChar
+                        ) + [System.IO.Path]::DirectorySeparatorChar
+
+                        Get-Module -ListAvailable -Name $moduleName |
+                            Where-Object {
+                                $_.ModuleBase -and $_.ModuleBase.StartsWith(
+                                    $moduleRoot, [System.StringComparison]::Ordinal
+                                )
+                            } |
+                            ForEach-Object { $_.Version.ToString() }
                     } -ArgumentList $modulePath, $moduleName
 
-                    $moduleVersion = $testJob | Wait-Job | Receive-Job
-                    Remove-Job $testJob
-                    $moduleVersion | Should -Match $expectedVersion
+                    try {
+                        $moduleVersions = $testJob | Wait-Job | Receive-Job -ErrorAction Stop
+                        $moduleVersions -contains $expectedVersion | Should -BeTrue
+                    } finally {
+                        Remove-Job $testJob
+                    }
                 }
             }
         }
