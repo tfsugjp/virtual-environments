@@ -14,6 +14,24 @@ def read_yaml(path):
     return yaml.safe_load(path.read_text())
 
 
+def iter_tasks(tasks):
+    for task in tasks:
+        yield task
+        for section in ("block", "rescue", "always"):
+            yield from iter_tasks(task.get(section, []))
+
+
+def task_command_text(task):
+    parts = [str(task.get("loop", ""))]
+    for action in ("ansible.builtin.shell", "ansible.builtin.command"):
+        command = task.get(action, "")
+        if isinstance(command, dict):
+            parts.extend((str(command.get("cmd", "")), str(command.get("argv", ""))))
+        else:
+            parts.append(str(command))
+    return " ".join(parts)
+
+
 class UbuntuToolcache(unittest.TestCase):
     def test_directory_matches_upstream_configuration(self):
         script = (ROOT / "images/ubuntu/scripts/build/configure-environment.sh").read_text()
@@ -38,10 +56,8 @@ class UbuntuToolcache(unittest.TestCase):
         for path, names in expected.items():
             tasks = read_yaml(ROLES / path)
             found = set()
-            for task in tasks:
-                command = str(task.get("ansible.builtin.shell", ""))
-                command += str(task.get("ansible.builtin.command", ""))
-                command += str(task.get("loop", ""))
+            for task in iter_tasks(tasks):
+                command = task_command_text(task)
                 matches = {name for name in names if name in command}
                 if matches:
                     with self.subTest(path=path, scripts=sorted(matches)):
