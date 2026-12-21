@@ -118,6 +118,56 @@ class LivePesterLauncherTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("MODULES:", result.stdout)
 
+    def test_haskell_uses_only_a_validated_ghcup_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            helpers, pwsh_root, provisioning = root / "helpers", root / "pwsh", root / "provisioning"
+            ghcup_root = root / "local" / ".ghcup"
+            for path in (helpers, pwsh_root, provisioning, ghcup_root / "bin"):
+                path.mkdir(parents=True)
+            (helpers / "check-build-toolcache.py").write_text(
+                "import os, sys\n"
+                "with open(os.environ['CHECK_LOG'], 'a') as log: log.write(sys.argv[1] + '\\n')\n"
+                "if sys.argv[1] == os.environ.get('FAIL_CHECK'): sys.exit(1)\n", encoding="utf-8",
+            )
+            pwsh = pwsh_root / "pwsh"
+            pwsh.write_text('#!/bin/sh\nprintf "PATH:%s\\nGHCUP_BASE:%s\\n" "$PATH" '
+                            '"${GHCUP_INSTALL_BASE_PREFIX:-}"\n', encoding="utf-8")
+            pwsh.chmod(0o755)
+            ghcup = ghcup_root / "bin/ghcup"
+            ghcup.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            ghcup.chmod(0o755)
+            script = root / "invoke-tests.sh"
+            script.write_text(
+                (HELPERS / "invoke-tests.sh").read_text(encoding="utf-8")
+                .replace("/opt/microsoft/powershell/7", str(pwsh_root))
+                .replace("/opt/runner-provisioning", str(provisioning))
+                .replace("/usr/local/.ghcup", str(ghcup_root)), encoding="utf-8",
+            )
+            log = root / "checks"
+            env = dict(os.environ, HELPER_SCRIPTS=str(helpers), LIVE_HOST_PROVISIONING="true",
+                       CHECK_LOG=str(log), GHCUP_USE_XDG_DIRS="1")
+            env.pop("FAIL_CHECK", None)
+            command = ["bash", "-e", str(script)]
+            result = subprocess.run(command + ["Haskell"], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(log.read_text(encoding="utf-8").splitlines()[-1], str(ghcup_root))
+            self.assertIn(f"PATH:{ghcup_root}/bin:{provisioning}/bin:/usr/sbin:/usr/bin:/sbin:/bin", result.stdout)
+            self.assertIn(f"GHCUP_BASE:{ghcup_root.parent}", result.stdout)
+            result = subprocess.run(command + ["Haskell"], env=dict(env, FAIL_CHECK=str(ghcup_root)),
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("PATH:", result.stdout)
+            ghcup.unlink()
+            log.write_text("", encoding="utf-8")
+            result = subprocess.run(command + ["Tools"], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(str(ghcup_root), log.read_text(encoding="utf-8"))
+            self.assertNotIn(str(ghcup_root), result.stdout)
+            result = subprocess.run(command + ["Haskell"], env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("PATH:", result.stdout)
+
     def test_live_launcher_validates_paths_and_uses_only_private_modules(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

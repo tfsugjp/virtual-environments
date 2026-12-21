@@ -26,6 +26,17 @@ if [[ ${LIVE_HOST_PROVISIONING:-false} == true ]]; then
     fi
     export HOME=/root
     export PATH="$provisioning_root/bin:$PATH"
+    if [[ $RUNNER_PESTER_TEST_FILE == Haskell ]]; then
+        ghcup_root=/usr/local/.ghcup
+        /usr/bin/python3 -I "$HELPER_SCRIPTS/check-build-toolcache.py" "$ghcup_root" || exit 1
+        if [[ ! -d $ghcup_root/bin || -L $ghcup_root/bin || ! -x $ghcup_root/bin/ghcup ]]; then
+            echo "Protected GHCup installation is missing or invalid: $ghcup_root" >&2
+            exit 1
+        fi
+        export GHCUP_INSTALL_BASE_PREFIX="${ghcup_root%/.ghcup}"
+        unset GHCUP_USE_XDG_DIRS
+        export PATH="$ghcup_root/bin:$PATH"
+    fi
     export RUNNER_PROTECTED_PSMODULEPATH="$provisioning_root/powershell-az-modules:$provisioning_root/powershell-modules:$pwsh_root/Modules"
     export PSModulePath="$RUNNER_PROTECTED_PSMODULEPATH"
     unset BASH_ENV ENV CDPATH
