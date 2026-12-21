@@ -11,6 +11,17 @@ source "$HELPER_SCRIPTS/install.sh"
 source "$HELPER_SCRIPTS/etc-environment.sh"
 source "$HELPER_SCRIPTS/os.sh"
 source "$HELPER_SCRIPTS/check-opt-permissions.sh"
+
+live_host=false
+if [[ $# -gt 1 || (${1:-} != "" && ${1:-} != --live-host) ]]; then
+    echo "Usage: $0 [--live-host]" >&2
+    exit 2
+fi
+if [[ ${1:-} == --live-host ]]; then
+    live_host=true
+    source "$HELPER_SCRIPTS/live-apt-sources.sh"
+    prepare_live_apt_sources
+fi
 validate_opt_directory /usr
 validate_opt_directory /usr/lib
 validate_opt_directory /usr/share
@@ -120,7 +131,13 @@ install_open_jdk() {
     fi
 
     # Install Java from PPA repositories.
-    apt-get -y install temurin-${java_version}-jdk=\*
+    if $live_host; then
+        if [[ $(dpkg-query -W -f='${Status}' "temurin-${java_version}-jdk" 2>/dev/null || true) != "install ok installed" ]]; then
+            install_live_apt_packages -- "temurin-${java_version}-jdk"
+        fi
+    else
+        apt-get -y install temurin-${java_version}-jdk=\*
+    fi
     validate_build_toolcache_stage "$HELPER_SCRIPTS" "$java_version_path"
 
     java_toolcache_path="${AGENT_TOOLSDIRECTORY}/Java_Temurin-Hotspot_jdk"
@@ -161,9 +178,14 @@ install_open_jdk() {
 
 # Add Adoptium PPA
 # apt-key is deprecated, dearmor and add manually
-validate_download_path /usr/share/keyrings/adoptium.gpg
-wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor > /usr/share/keyrings/adoptium.gpg
-echo "deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb/ $(lsb_release -cs) main" > /etc/apt/sources.list.d/adoptium.list
+if $live_host; then
+    add_live_apt_source adoptium https://packages.adoptium.net/artifactory/deb/ "$(lsb_release -cs)" \
+        https://packages.adoptium.net/artifactory/api/gpg/key/public
+else
+    validate_download_path /usr/share/keyrings/adoptium.gpg
+    wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor > /usr/share/keyrings/adoptium.gpg
+    echo "deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb/ $(lsb_release -cs) main" > /etc/apt/sources.list.d/adoptium.list
+fi
 
 # Get all the updates from enabled repositories.
 apt-get update
@@ -183,7 +205,11 @@ for jdkVersionToInstall in ${jdkVersionsToInstall[@]}; do
 done
 
 # Install Ant
-apt-get install --no-install-recommends ant ant-optional
+if $live_host; then
+    install_live_apt_packages -o APT::Install-Recommends=false -- ant ant-optional
+else
+    apt-get install --no-install-recommends ant ant-optional
+fi
 set_etc_environment_variable "ANT_HOME" "/usr/share/ant"
 
 # Install Maven
@@ -230,10 +256,12 @@ set_java_tool_link "/usr/share/gradle-$gradleLatestVersion/bin/gradle" /usr/bin/
 set_etc_environment_variable "GRADLE_HOME" "/usr/share/gradle-$gradleLatestVersion"
 
 # Delete java repositories and keys
-rm -f /etc/apt/sources.list.d/adoptium.list
-rm -f /etc/apt/sources.list.d/zulu.list
-rm -f /usr/share/keyrings/adoptium.gpg
-rm -f /usr/share/keyrings/zulu.gpg
+if ! $live_host; then
+    rm -f /etc/apt/sources.list.d/adoptium.list
+    rm -f /etc/apt/sources.list.d/zulu.list
+    rm -f /usr/share/keyrings/adoptium.gpg
+    rm -f /usr/share/keyrings/zulu.gpg
+fi
 
 export JAVA_HOME="/usr/lib/jvm/temurin-$defaultVersion-jdk-$java_arch"
 export GRADLE_HOME="/usr/share/gradle-$gradleLatestVersion"

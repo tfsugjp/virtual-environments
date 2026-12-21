@@ -16,6 +16,8 @@ OPT_CHECK = ROOT / "images/ubuntu/scripts/helpers/check-opt-permissions.sh"
 
 class SystemPermissions(unittest.TestCase):
     def setUp(self):
+        previous_umask = os.umask(0o022)
+        self.addCleanup(os.umask, previous_umask)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -31,21 +33,23 @@ class SystemPermissions(unittest.TestCase):
         for name in ("cleanup-logs.sh", "environment-variables.sh", "systemd-linger.sh"):
             (path / name).write_text(content)
 
-    def stage(self, source, destination):
-        # Intercept find's chown without relying on platform-specific exec PATH
-        # handling. All other find operations still inspect the real fixture.
+    def stage(self, source, destination, extra=""):
+        # The fixture lives under the writable system temporary directory.
+        # Trust only its private root for these isolated staging tests.
         shell = r"""
-find() {
-    local argument
-    for argument in "$@"; do
-        [[ "$argument" != chown ]] || return 0
-    done
-    command find "$@"
+validate_protected_parent() {
+    [[ "$1" == "$FIXTURE_ROOT/"* ]] && validate_protected_directory "$FIXTURE_ROOT"
 }
-chown() { return 0; }
-stage_post_generation "$1" "$2"
+native_stage_move() {
+    if [[ "$(uname -s)" == Darwin && "$1" == -T ]]; then
+        shift
+    fi
+    command mv "$@"
+}
+mv() { native_stage_move "$@"; }
 """
-        return self.run_function(shell, source, destination)
+        return self.run_function(shell + extra + '\nstage_post_generation "$1" "$2"',
+                                 source, destination, env={"FIXTURE_ROOT": str(self.root)})
 
     def test_stage_moves_then_reuses_and_updates_destination(self):
         source, dest = self.root / "source", self.root / "dest"
@@ -71,6 +75,70 @@ stage_post_generation "$1" "$2"
         self.assertNotEqual(self.stage(source, dest).returncode, 0)
         self.assertTrue(source.is_dir())
         self.assertEqual(list(outside.iterdir()), [])
+
+    def test_stage_rejects_writable_or_linked_source_without_promoting_it(self):
+        source, dest = self.root / "source", self.root / "dest"
+        self.make_stage(source)
+        self.make_stage(dest, "previous")
+        script = source / "cleanup-logs.sh"
+        for mode in (0o666, 0o775, 0o4755):
+            with self.subTest(mode=oct(mode)):
+                script.chmod(mode)
+                self.assertNotEqual(self.stage(source, dest).returncode, 0)
+                self.assertEqual((dest / script.name).read_text(), "previous")
+                self.assertTrue(source.is_dir())
+        script.chmod(0o644)
+        alias = source / "alias"
+        alias.symlink_to(script)
+        self.assertNotEqual(self.stage(source, dest).returncode, 0)
+        alias.unlink()
+        os.link(script, alias)
+        self.assertNotEqual(self.stage(source, dest).returncode, 0)
+        self.assertEqual((dest / script.name).read_text(), "previous")
+
+    def test_stage_rejects_unsafe_existing_tree_on_rerun(self):
+        source, dest = self.root / "source", self.root / "dest"
+        self.make_stage(dest)
+        nested = dest / "nested"
+        nested.mkdir()
+        nested.chmod(0o777)
+        self.assertNotEqual(self.stage(source, dest).returncode, 0)
+        self.assertEqual(stat.S_IMODE(nested.stat().st_mode), 0o777)
+
+    def test_stage_restores_previous_tree_when_publication_fails(self):
+        source, dest = self.root / "source", self.root / "dest"
+        self.make_stage(source, "updated")
+        self.make_stage(dest, "previous")
+        failure = r"""
+mv() {
+    if [[ "$1" == -T && "$2" == -n && "$4" == */new ]]; then
+        return 1
+    fi
+    native_stage_move "$@"
+}
+"""
+        self.assertNotEqual(self.stage(source, dest, failure).returncode, 0)
+        self.assertEqual((dest / "cleanup-logs.sh").read_text(), "previous")
+        self.assertEqual((source / "cleanup-logs.sh").read_text(), "updated")
+        self.assertEqual(list(self.root.glob(".post-generation.*")), [])
+
+    def test_protected_parent_rejects_writable_or_linked_ancestors(self):
+        if not sys.platform.startswith("linux"):
+            self.skipTest("Linux protected path semantics are required")
+        # A temporary directory cannot be trusted through its writable /tmp
+        # ancestor, even when the immediate directory itself is private.
+        self.assertNotEqual(self.run_function('validate_protected_parent "$1"', self.root / "file").returncode, 0)
+        link = self.root / "link"
+        link.symlink_to(self.root, target_is_directory=True)
+        self.assertNotEqual(self.run_function('validate_protected_parent "$1"', link / "file").returncode, 0)
+        self.assertNotEqual(self.run_function('validate_protected_parent "$1"', "/usr/../tmp/file").returncode, 0)
+
+    def test_helper_is_verified_before_root_sources_it(self):
+        script = SCRIPT.read_text()
+        verification = script.index('validate_protected_file "$HELPER_SCRIPT_FOLDER/$helper"')
+        for helper in ("etc-environment.sh", "os.sh", "build-toolcache.sh"):
+            self.assertLess(verification, script.index('source "$HELPER_SCRIPT_FOLDER/' + helper + '"'))
+        self.assertIn("check-build-toolcache.py sync-runner-toolcache.py", script[:verification])
 
     def test_protected_paths_reject_writable_directories(self):
         directory = self.root / "protected"
@@ -331,7 +399,7 @@ ensure_needrestart_setting "$1"
         (dest / "cleanup-logs.sh").chmod(0o666)
         result = self.stage(source, dest)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Unsafe existing", result.stderr)
+        self.assertIn("Unprotected post-generation entry", result.stderr)
         self.assertTrue(source.exists())
         self.assertEqual((dest / "cleanup-logs.sh").read_text(), "original")
 

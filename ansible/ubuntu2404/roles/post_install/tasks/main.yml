@@ -18,6 +18,16 @@
   become: true
   register: snap_result
   changed_when: snap_result.rc == 0
+  when: not (live_host_provisioning | default(false) | bool)
+
+- name: Inspect the reboot requirement on a live host
+  ansible.builtin.stat:
+    path: /run/reboot-required
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: live_host_reboot_required
+  when: live_host_provisioning | default(false) | bool
 
 - name: Reboot system
   ansible.builtin.reboot:
@@ -27,6 +37,9 @@
     test_command: uptime
     msg: "Rebooting for configuration changes"
   become: true
+  when: >-
+    not (live_host_provisioning | default(false) | bool) or
+    (live_host_reboot_required.stat.exists | default(false))
 
 - name: Wait for system to be reachable
   ansible.builtin.wait_for_connection:
@@ -40,7 +53,8 @@
   become: true
   register: cleanup_result
   changed_when: cleanup_result.rc == 0
+  when: not (live_host_provisioning | default(false) | bool)
 
 - name: Display post_install completion
   ansible.builtin.debug:
-    msg: "Post-installation tasks completed (system rebooted and cleaned)"
+    msg: "Post-installation tasks completed"

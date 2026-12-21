@@ -11,10 +11,14 @@
     - /etc/apt/keyrings/kubernetes-apt-keyring.gpg
     - /etc/apt/sources.list.d/kubernetes.list
   become: true
+  when: not (live_host_provisioning | default(false) | bool)
   tags: ['cloud', 'containers']
 
 - name: Install development tools (batch 1 - Cloud & Container)
-  ansible.builtin.shell: "{{ item }}"
+  ansible.builtin.shell: >-
+    {{ item | quote }} {{ '--live-host' if
+      (live_host_provisioning | default(false) | bool) and
+      (item | basename) in ['install-azure-cli.sh', 'install-kubernetes-tools.sh'] else '' }}
   loop:
     - "{{ installer_script_folder }}/install-actions-cache.sh"
     - "{{ installer_script_folder }}/install-azcopy.sh"
@@ -64,6 +68,7 @@
       \g<1>rm -rf "$SWIFT_INSTALL_ROOT/${swift_release_name}"
       \g<1>mv "/tmp/${swift_release_name}" $SWIFT_INSTALL_ROOT
   become: true
+  when: not (live_host_provisioning | default(false) | bool)
   tags: ['compilers']
 
 - name: Make Swift version resolution resilient to GitHub API rate limits
@@ -85,7 +90,10 @@
   tags: ['compilers']
 
 - name: Install development tools (batch 2 - Compilers)
-  ansible.builtin.shell: "{{ item }}"
+  ansible.builtin.shell: >-
+    {{ item | quote }} {{ '--live-host' if
+      (live_host_provisioning | default(false) | bool) and
+      (item | basename) == 'install-swift.sh' else '' }}
   loop:
     - "{{ installer_script_folder }}/install-clang.sh"
     - "{{ installer_script_folder }}/install-swift.sh"
@@ -118,6 +126,7 @@
   loop_control:
     label: "{{ item.regexp }}"
   become: true
+  when: not (live_host_provisioning | default(false) | bool)
   tags: ['languages']
 
 - name: Make Kotlin installer unzip non-interactive (avoid prompts on reruns)
@@ -129,7 +138,10 @@
   tags: ['languages']
 
 - name: Install development tools (batch 3 - Languages - Part 1)
-  ansible.builtin.shell: "{{ item }}"
+  ansible.builtin.shell: >-
+    {{ item | quote }} {{ '--live-host' if
+      (live_host_provisioning | default(false) | bool) and
+      (item | basename) == 'install-java-tools.sh' else '' }}
   loop:
     - "{{ installer_script_folder }}/install-java-tools.sh"
     - "{{ installer_script_folder }}/install-rust.sh"
@@ -172,7 +184,7 @@
     path: /etc/skel/.nvm
     state: absent
   become: true
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not (live_host_provisioning | default(false) | bool)
   tags: ['languages', 'nodejs']
 
 - name: Make PyPy installer rerunnable (remove existing PyPy toolcache)
@@ -180,11 +192,14 @@
     path: /opt/hostedtoolcache/PyPy
     state: absent
   become: true
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not (live_host_provisioning | default(false) | bool)
   tags: ['languages', 'python']
 
 - name: Install development tools (batch 4 - Languages - Part 2)
-  ansible.builtin.shell: "{{ item }}"
+  ansible.builtin.shell: >-
+    {{ item | quote }} {{ '--live-host' if
+      (live_host_provisioning | default(false) | bool) and
+      (item | basename) in ['install-nvm.sh', 'install-pypy.sh'] else '' }}
   loop:
     - "{{ installer_script_folder }}/install-julia.sh"
     - "{{ installer_script_folder }}/install-nvm.sh"
@@ -204,7 +219,7 @@
   tags: ['languages']
 
 - name: Install development tools (batch 5 - Databases)
-  ansible.builtin.shell: "{{ item }}"
+  ansible.builtin.shell: "{{ item | quote }} {{ '--live-host' if (live_host_provisioning | default(false) | bool) else '' }}"
   loop:
     - "{{ installer_script_folder }}/install-mysql.sh"
     - "{{ installer_script_folder }}/install-postgresql.sh"
@@ -226,7 +241,7 @@
     autoremove: true
     update_cache: false
   become: true
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not (live_host_provisioning | default(false) | bool)
   tags: ['web', 'browsers']
 
 - name: Make Chrome installer rerunnable (remove existing Chromium directory)
@@ -234,7 +249,7 @@
     path: /usr/local/share/chromium
     state: absent
   become: true
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not (live_host_provisioning | default(false) | bool)
   tags: ['web', 'browsers']
 
 - name: Make Firefox installer rerunnable (remove Mozillateam PPA keyring)
@@ -242,7 +257,7 @@
     path: /etc/apt/trusted.gpg.d/mozillateam_ubuntu_ppa.gpg
     state: absent
   become: true
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not (live_host_provisioning | default(false) | bool)
   tags: ['web', 'browsers']
 
 - name: Ensure Firefox preference file path exists (for install-firefox.sh)
@@ -264,7 +279,11 @@
   tags: ['web', 'browsers']
 
 - name: Install development tools (batch 6 - Web & Browsers)
-  ansible.builtin.shell: "{{ item }}"
+  ansible.builtin.shell: >-
+    {{ item | quote }} {{ '--live-host' if
+      (live_host_provisioning | default(false) | bool) and
+      (item | basename) in ['install-apache.sh', 'install-nginx.sh', 'install-google-chrome.sh',
+                           'install-microsoft-edge.sh'] else '' }}
   loop:
     - "{{ installer_script_folder }}/install-apache.sh"
     - "{{ installer_script_folder }}/install-nginx.sh"

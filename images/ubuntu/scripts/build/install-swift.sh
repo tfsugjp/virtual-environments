@@ -9,6 +9,18 @@ source $HELPER_SCRIPTS/install.sh
 source $HELPER_SCRIPTS/etc-environment.sh
 source $HELPER_SCRIPTS/os.sh
 
+live_host=false
+if [[ $# -gt 1 || (${1:-} != "" && ${1:-} != --live-host) ]]; then
+  echo "Usage: $0 [--live-host]" >&2
+  exit 2
+fi
+if [[ ${1:-} == --live-host ]]; then
+  live_host=true
+  source "$HELPER_SCRIPTS/live-apt-sources.sh"
+  source "$HELPER_SCRIPTS/build-toolcache.sh"
+  prepare_live_apt_sources
+fi
+
 # Install
 image_label="ubuntu$(lsb_release -rs)"
 swift_version=$(curl -fsSL "https://api.github.com/repos/apple/swift/releases/latest" | jq -r '.tag_name | match("[0-9.]+").string')
@@ -24,9 +36,44 @@ else
   exit 1
 fi
 
+SWIFT_INSTALL_ROOT="/usr/share/swift"
+swift_bin_root="$SWIFT_INSTALL_ROOT/usr/bin"
+swift_lib_root="$SWIFT_INSTALL_ROOT/usr/lib"
+if $live_host; then
+  validate_download_path /usr/share directory
+  validate_download_path /var/tmp directory
+fi
+if $live_host && [[ -e $SWIFT_INSTALL_ROOT || -L $SWIFT_INSTALL_ROOT ]]; then
+  validate_build_toolcache_stage "$HELPER_SCRIPTS" "$SWIFT_INSTALL_ROOT"
+  [[ -x $swift_bin_root/swift ]] || { echo "Incomplete Swift installation" >&2; exit 1; }
+  installed_version=$("$swift_bin_root/swift" --version)
+  [[ $installed_version == *"Swift version $swift_version"* ]] || {
+    echo "Existing Swift does not match $swift_version; preserve it for manual maintenance" >&2
+    exit 1
+  }
+  ensure_live_tool_link "$swift_bin_root/swift" /usr/local/bin/swift
+  ensure_live_tool_link "$swift_bin_root/swiftc" /usr/local/bin/swiftc
+  ensure_live_tool_link "$swift_lib_root/libsourcekitdInProc.so" /usr/local/lib/libsourcekitdInProc.so
+  set_etc_environment_variable "SWIFT_PATH" "$swift_bin_root"
+  invoke_tests "Common" "Swift"
+  exit 0
+fi
+
 # Stage the download on the root disk: on Ubuntu 26.04 /tmp is a RAM-backed tmpfs
 # that is too small for the toolchain archive and its extracted contents
-download_dir=$(mktemp -d -p /var/tmp)
+validate_download_path /var/tmp directory
+download_dir=$(mktemp -d -p /var/tmp swift-install.XXXXXXXX)
+cleanup_swift_install() {
+  if [[ $download_dir == /var/tmp/swift-install.* && -d $download_dir && ! -L $download_dir ]]; then
+    rm -rf -- "$download_dir"
+  fi
+  if $live_host; then
+    cleanup_live_apt_sources
+  fi
+}
+trap cleanup_swift_install EXIT
+install -d -m 0700 "$download_dir/gnupg"
+export GNUPGHOME="$download_dir/gnupg"
 archive_path=$(download_with_retry "$archive_url" "${download_dir}/${swift_release_name}.tar.gz")
 
 # Verifying PGP signature using official Swift PGP key. Referring to https://www.swift.org/install/linux/#Installation-via-Tarball
@@ -49,23 +96,21 @@ gpg --keyserver hkps://keyserver.ubuntu.com:443 --refresh-keys Swift
 signature_path=$(download_with_retry "${archive_url}.sig" "${archive_path}.sig")
 gpg --verify "$signature_path" "$archive_path"
 
-# Remove Swift PGP public key with temporary keyring
-rm -rf ~/.gnupg
-
 # Extract and install swift
 tar xzf "$archive_path" -C "$download_dir"
 
-SWIFT_INSTALL_ROOT="/usr/share/swift"
-swift_bin_root="$SWIFT_INSTALL_ROOT/usr/bin"
-swift_lib_root="$SWIFT_INSTALL_ROOT/usr/lib"
-
 mv "${download_dir}/${swift_release_name}" $SWIFT_INSTALL_ROOT
-rm -rf "$download_dir"
 mkdir -p /usr/local/lib
 
-ln -s "$swift_bin_root/swift" /usr/local/bin/swift
-ln -s "$swift_bin_root/swiftc" /usr/local/bin/swiftc
-ln -s "$swift_lib_root/libsourcekitdInProc.so" /usr/local/lib/libsourcekitdInProc.so
+if $live_host; then
+  ensure_live_tool_link "$swift_bin_root/swift" /usr/local/bin/swift
+  ensure_live_tool_link "$swift_bin_root/swiftc" /usr/local/bin/swiftc
+  ensure_live_tool_link "$swift_lib_root/libsourcekitdInProc.so" /usr/local/lib/libsourcekitdInProc.so
+else
+  ln -s "$swift_bin_root/swift" /usr/local/bin/swift
+  ln -s "$swift_bin_root/swiftc" /usr/local/bin/swiftc
+  ln -s "$swift_lib_root/libsourcekitdInProc.so" /usr/local/lib/libsourcekitdInProc.so
+fi
 
 set_etc_environment_variable "SWIFT_PATH" "${swift_bin_root}"
 

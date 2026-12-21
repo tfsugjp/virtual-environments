@@ -164,6 +164,35 @@ class BuildToolcache(unittest.TestCase):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "normalized"):
                 self.check(path)
 
+    def test_missing_ancestors_are_allowed_only_below_protected_directories(self):
+        missing = self.cache / "missing" / "nested" / "cache"
+        self.check(missing)
+
+        for mode in (0o775, 0o757, 0o777):
+            with self.subTest(mode=oct(mode)):
+                self.cache.chmod(mode)
+                with self.assertRaisesRegex(ValueError, "writable"):
+                    self.check(missing)
+        self.cache.chmod(0o755)
+        self.fs.owners[str(self.cache)] = 1001
+        with self.assertRaisesRegex(ValueError, "owned by root"):
+            self.check(missing)
+        self.fs.owners.clear()
+        self.fs.acls[str(self.cache)] = ["system.posix_acl_default"]
+        with self.assertRaisesRegex(ValueError, "Default ACL"):
+            self.check(missing)
+        self.fs.acls.clear()
+
+        alias = self.base / "alias"
+        for target in (self.cache, self.base / "missing"):
+            with self.subTest(target=target):
+                alias.symlink_to(target, target_is_directory=True)
+                try:
+                    with self.assertRaisesRegex(ValueError, "symlink"):
+                        self.check(alias / "missing" / "cache")
+                finally:
+                    alias.unlink()
+
     def test_local_bin_resolves_protected_links_and_rejects_unsafe_entries(self):
         directory = self.cache / "bin"
         directory.mkdir()

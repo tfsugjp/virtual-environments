@@ -163,15 +163,25 @@ def check_external_link(root, name, target, allow_jdk_link):
 
 
 def check_build_toolcache(root, allow_jdk_link=True):
-    if not os.path.isabs(root) or root == "/" or os.path.normpath(root) != root:
+    if not os.path.isabs(root) or root.startswith("//") or root == "/" or os.path.normpath(root) != root:
         raise ValueError(f"Expected a normalized absolute cache path: {root}")
 
     # Check every ancestor without following symlinks before inspecting the cache.
     ancestor = "/"
     for component in root.split("/")[1:-1]:
-        check_directory(ancestor, os.lstat(ancestor))
+        try:
+            info = os.lstat(ancestor)
+        except FileNotFoundError:
+            # The already checked parent is protected, so this subtree has
+            # not been created. Never treat an existing symlink as missing.
+            return
+        check_directory(ancestor, info)
         ancestor = os.path.join(ancestor, component)
-    check_directory(ancestor, os.lstat(ancestor))
+    try:
+        info = os.lstat(ancestor)
+    except FileNotFoundError:
+        return
+    check_directory(ancestor, info)
     try:
         root_info = os.lstat(root)
     except FileNotFoundError:

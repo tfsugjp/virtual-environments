@@ -8,6 +8,17 @@
 source $HELPER_SCRIPTS/install.sh
 source $HELPER_SCRIPTS/etc-environment.sh
 
+live_host=false
+if [[ $# -gt 1 || (${1:-} != "" && ${1:-} != --live-host) ]]; then
+    echo "Usage: $0 [--live-host]" >&2
+    exit 2
+fi
+if [[ ${1:-} == --live-host ]]; then
+    live_host=true
+    source "$HELPER_SCRIPTS/live-apt-sources.sh"
+    prepare_live_apt_sources
+fi
+
 get_chromium_revision() {
     local chrome_revision=$1
 
@@ -36,13 +47,32 @@ get_chromium_revision() {
 
 # Download and install Google Chrome
 CHROME_DEB_URL="https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
-chrome_deb_path=$(download_with_retry "$CHROME_DEB_URL")
-apt-get install "$chrome_deb_path" -f
+if ! $live_host || [[ $(dpkg-query -W -f='${Status}' google-chrome-stable 2>/dev/null || true) != "install ok installed" ]]; then
+    if $live_host; then
+        # The package's post-install scripts can create a Google source and
+        # cron job. Never let them replace an existing host configuration.
+        shopt -s nullglob
+        chrome_config=(/etc/apt/sources.list.d/google-chrome* /etc/cron.daily/google-chrome /etc/default/google-chrome)
+        shopt -u nullglob
+        [[ ${#chrome_config[@]} -eq 0 ]] || {
+            echo "Existing Chrome configuration requires manual installation" >&2
+            exit 1
+        }
+    fi
+    chrome_deb_path=$(download_with_retry "$CHROME_DEB_URL")
+    if $live_host; then
+        install_live_apt_packages -- "$chrome_deb_path"
+    else
+        apt-get install "$chrome_deb_path" -f
+    fi
+fi
 set_etc_environment_variable "CHROME_BIN" "/usr/bin/google-chrome"
 
 # Remove Google Chrome repo. The glob covers the legacy .list and the deb822 .sources layouts.
 # Keep /etc/default/google-chrome: its repo_add_once="false" is what stops the repo coming back.
-rm -f /etc/cron.daily/google-chrome /etc/apt/sources.list.d/google-chrome*
+if ! $live_host; then
+    rm -f /etc/cron.daily/google-chrome /etc/apt/sources.list.d/google-chrome*
+fi
 
 # Parse Google Chrome version
 full_chrome_version=$(google-chrome --product-version)
@@ -61,15 +91,36 @@ CHROMEDRIVER_DIR="/usr/local/share/chromedriver-linux64"
 chromedriver_bin="$CHROMEDRIVER_DIR/chromedriver"
 
 echo "Installing chromedriver version $chromedriver_version"
-driver_archive_path=$(download_with_retry "$chromedriver_url")
-unzip -qq "$driver_archive_path" -d /usr/local/share
-
-chmod +x $chromedriver_bin
-ln -s "$chromedriver_bin" /usr/bin/
+if $live_host && [[ -e $CHROMEDRIVER_DIR || -L $CHROMEDRIVER_DIR ]]; then
+    validate_download_path "$chromedriver_bin" file
+    [[ -x $chromedriver_bin ]] || { echo "Incomplete Chrome driver installation" >&2; exit 1; }
+    installed_driver_version=$("$chromedriver_bin" --version | awk '{print $2}')
+    [[ ${installed_driver_version%%.*} == "${full_chrome_version%%.*}" ]] || {
+        echo "Existing Chrome driver does not match the browser" >&2
+        exit 1
+    }
+else
+    driver_archive_path=$(download_with_retry "$chromedriver_url")
+    if $live_host; then
+        publish_live_zip "$driver_archive_path" "$CHROMEDRIVER_DIR" chromedriver-linux64 chromedriver
+    else
+        unzip -qq "$driver_archive_path" -d /usr/local/share
+        chmod +x $chromedriver_bin
+    fi
+fi
+if $live_host; then
+    ensure_live_tool_link "$chromedriver_bin" /usr/bin/chromedriver
+else
+    ln -s "$chromedriver_bin" /usr/bin/
+fi
 set_etc_environment_variable "CHROMEWEBDRIVER" "${CHROMEDRIVER_DIR}"
 
 # Workaround for https://github.com/actions/runner-images/issues/14475
-apt-get install libxtst6
+if $live_host; then
+    install_live_apt_packages -- libxtst6
+else
+    apt-get install libxtst6
+fi
 
 # Download and unpack Chromium
 chrome_revision=$(echo "${chrome_versions_json}" | jq -r '.builds["'"$chrome_version"'"].revision')
@@ -79,12 +130,30 @@ CHROMIUM_DIR="/usr/local/share/chromium"
 chromium_bin="${CHROMIUM_DIR}/chrome-linux/chrome"
 
 echo "Installing chromium revision $chromium_revision"
-chromium_archive_path=$(download_with_retry "$chromium_url")
-mkdir $CHROMIUM_DIR
-unzip -qq "$chromium_archive_path" -d $CHROMIUM_DIR
-
-ln -s $chromium_bin /usr/bin/chromium
-ln -s $chromium_bin /usr/bin/chromium-browser
+if $live_host && [[ -e $CHROMIUM_DIR || -L $CHROMIUM_DIR ]]; then
+    validate_download_path "$chromium_bin" file
+    [[ -x $chromium_bin ]] || { echo "Incomplete Chromium installation" >&2; exit 1; }
+    installed_chromium_version=$("$chromium_bin" --version)
+    [[ $installed_chromium_version == *" ${full_chrome_version%%.*}."* ]] || {
+        echo "Existing Chromium does not match the browser major version" >&2
+        exit 1
+    }
+else
+    chromium_archive_path=$(download_with_retry "$chromium_url")
+    if $live_host; then
+        publish_live_zip "$chromium_archive_path" "$CHROMIUM_DIR" "" chrome-linux/chrome
+    else
+        mkdir $CHROMIUM_DIR
+        unzip -qq "$chromium_archive_path" -d $CHROMIUM_DIR
+    fi
+fi
+if $live_host; then
+    ensure_live_tool_link "$chromium_bin" /usr/bin/chromium
+    ensure_live_tool_link "$chromium_bin" /usr/bin/chromium-browser
+else
+    ln -s $chromium_bin /usr/bin/chromium
+    ln -s $chromium_bin /usr/bin/chromium-browser
+fi
 
 invoke_tests "Browsers" "Chrome"
 invoke_tests "Browsers" "Chromium"

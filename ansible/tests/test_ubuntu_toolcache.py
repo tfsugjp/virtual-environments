@@ -41,8 +41,15 @@ class UbuntuToolcache(unittest.TestCase):
                 variables = read_yaml(ROOT / f"ansible/{target}/group_vars/ubuntu.yml")
                 self.assertEqual(variables["agent_tools_directory"], "/opt/hostedtoolcache")
                 play = read_yaml(ROOT / f"ansible/{target}/playbooks/{target}.yml")[0]
-                self.assertEqual(play["environment"]["AGENT_TOOLSDIRECTORY"], "{{ agent_tools_directory }}")
-                self.assertEqual(play["environment"]["RUNNER_TOOL_CACHE"], "{{ agent_tools_directory }}")
+                environment = play["environment"]
+                if isinstance(environment, str):
+                    self.assertIn("'AGENT_TOOLSDIRECTORY': agent_tools_directory", environment)
+                    self.assertIn("'RUNNER_TOOL_CACHE': agent_tools_directory", environment)
+                    self.assertIn("NEEDRESTART_MODE", environment)
+                    self.assertIn("live_host_provisioning", environment)
+                else:
+                    self.assertEqual(environment["AGENT_TOOLSDIRECTORY"], "{{ agent_tools_directory }}")
+                    self.assertEqual(environment["RUNNER_TOOL_CACHE"], "{{ agent_tools_directory }}")
 
     def test_preflight_runs_before_provisioning(self):
         preflight = read_yaml(ROLES / "system_base/tasks/require_protected_opt.yml")

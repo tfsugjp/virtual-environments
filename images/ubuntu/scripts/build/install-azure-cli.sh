@@ -6,6 +6,18 @@
 
 AZURE_CLI_REPO_URL="https://packages.microsoft.com/repos/azure-cli"
 
+live_host=false
+if [[ $# -gt 1 || (${1:-} != "" && ${1:-} != --live-host) ]]; then
+    echo "Usage: $0 [--live-host]" >&2
+    exit 2
+fi
+if [[ ${1:-} == --live-host ]]; then
+    live_host=true
+    source "$HELPER_SCRIPTS/install.sh"
+    source "$HELPER_SCRIPTS/live-apt-sources.sh"
+    prepare_live_apt_sources
+fi
+
 suite_has_azure_cli() {
     local suite=$1
     local url="$AZURE_CLI_REPO_URL/dists/$suite/main/binary-$(dpkg --print-architecture)/Packages"
@@ -36,8 +48,16 @@ fi
 
 echo "Installing azure-cli from the '$dist_code' suite"
 
-# Install Azure CLI (instructions taken from https://docs.microsoft.com/en-us/cli/azure/install-azure-cli)
-curl -fsSL https://aka.ms/InstallAzureCLIDeb | sudo DIST_CODE="$dist_code" bash
+if $live_host; then
+    if [[ $(dpkg-query -W -f='${Status}' azure-cli 2>/dev/null || true) != "install ok installed" ]]; then
+        add_live_apt_source azure-cli "$AZURE_CLI_REPO_URL" "$dist_code" https://packages.microsoft.com/keys/microsoft.asc
+        apt-get update
+        install_live_apt_packages -- azure-cli
+    fi
+else
+    # Install Azure CLI (instructions taken from https://docs.microsoft.com/en-us/cli/azure/install-azure-cli)
+    curl -fsSL https://aka.ms/InstallAzureCLIDeb | sudo DIST_CODE="$dist_code" bash
+fi
 
 # The apt mock swallows apt-get exit codes, so we confirm if the package really landed
 if ! command -v az > /dev/null; then
@@ -45,8 +65,9 @@ if ! command -v az > /dev/null; then
     exit 1
 fi
 
-echo "azure-cli https://docs.microsoft.com/en-us/cli/azure/install-azure-cli-linux?pivots=apt" >> $HELPER_SCRIPTS/apt-sources.txt
-
-rm -f /etc/apt/sources.list.d/azure-cli.*
+if ! $live_host; then
+    echo "azure-cli https://docs.microsoft.com/en-us/cli/azure/install-azure-cli-linux?pivots=apt" >> $HELPER_SCRIPTS/apt-sources.txt
+    rm -f /etc/apt/sources.list.d/azure-cli.*
+fi
 
 invoke_tests "CLI.Tools" "Azure CLI"

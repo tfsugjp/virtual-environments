@@ -11,9 +11,11 @@
   register: apt_mock_result
   changed_when: apt_mock_result.rc == 0
   failed_when: apt_mock_result.rc != 0
+  when: not (live_host_provisioning | default(false) | bool)
 
 - name: Install Microsoft repositories
-  ansible.builtin.shell: "{{ installer_script_folder }}/install-ms-repos.sh"
+  ansible.builtin.command:
+    cmd: "{{ installer_script_folder }}/install-ms-repos.sh {{ '--live-host' if (live_host_provisioning | default(false) | bool) else '' }}"
   environment:
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
@@ -30,9 +32,11 @@
   become: true
   register: apt_sources_result
   changed_when: apt_sources_result.rc == 0
+  when: not (live_host_provisioning | default(false) | bool)
 
 - name: Configure APT settings
-  ansible.builtin.shell: "{{ installer_script_folder }}/configure-apt.sh"
+  ansible.builtin.command:
+    cmd: "{{ installer_script_folder }}/configure-apt.sh {{ '--live-host' if (live_host_provisioning | default(false) | bool) else '' }}"
   environment:
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
@@ -58,7 +62,8 @@
   become: true
 
 - name: Configure environment
-  ansible.builtin.shell: "{{ installer_script_folder }}/configure-environment.sh"
+  ansible.builtin.command:
+    cmd: "{{ installer_script_folder }}/configure-environment.sh {{ '--live-host' if (live_host_provisioning | default(false) | bool) else '' }}"
   environment:
     IMAGE_VERSION: "{{ image_version }}"
     IMAGE_OS: "{{ image_os }}"
@@ -72,10 +77,12 @@
     path: /usr/local/bin/invoke_tests
     state: absent
   become: true
+  when: not (live_host_provisioning | default(false) | bool)
 
 - name: Install invoke_tests wrapper (executes helper via bash)
   ansible.builtin.copy:
     dest: /usr/local/bin/invoke_tests
+    follow: false
     mode: '0755'
     content: |
       #!/usr/bin/env bash

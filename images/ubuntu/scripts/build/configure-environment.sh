@@ -4,6 +4,13 @@
 ##  Desc:  Configure system and environment
 ################################################################################
 
+live_host=false
+case "$#:${1-}" in
+    0:) ;;
+    1:--live-host) live_host=true ;;
+    *) echo "Usage: $0 [--live-host]" >&2; exit 2 ;;
+esac
+
 # Recheck before changing the environment, including on Ansible runs.
 source "$HELPER_SCRIPTS/check-opt-permissions.sh"
 validate_system_directories || exit 1
@@ -21,10 +28,13 @@ set_etc_environment_variable "ImageOS" "${IMAGE_OS}"
 # Set the ACCEPT_EULA variable to Y value to confirm your acceptance of the End-User Licensing Agreement
 set_etc_environment_variable "ACCEPT_EULA" "Y"
 
-# This directory is supposed to be created in $HOME and owned by user(https://github.com/actions/runner-images/issues/491)
-mkdir -p /etc/skel/.config/configstore
+if [[ "$live_host" != true ]]; then
+    # This directory is supposed to be created in $HOME and owned by user(https://github.com/actions/runner-images/issues/491)
+    mkdir -p /etc/skel/.config/configstore
+fi
 set_etc_environment_variable "XDG_CONFIG_HOME" '$HOME/.config'
 
+if [[ "$live_host" != true ]]; then
 # Change waagent entries to use /mnt for swap file when waagent config exists.
 if [[ -f /etc/waagent.conf ]]; then
     sed -i 's/ResourceDisk.Format=n/ResourceDisk.Format=y/g' /etc/waagent.conf
@@ -43,11 +53,13 @@ EOF
 
 # Add localhost alias to ::1 IPv6
 sed -i 's/::1 ip6-localhost ip6-loopback/::1     localhost ip6-localhost ip6-loopback/g' /etc/hosts
+fi
 
 # Jobs use a separate cache. Privileged installers set their own build path.
 set_etc_environment_variable "AGENT_TOOLSDIRECTORY" "/opt/runner-toolcache"
 set_etc_environment_variable "RUNNER_TOOL_CACHE" "/opt/runner-toolcache"
 
+if [[ "$live_host" != true ]]; then
 # https://github.com/actions/runner-images/issues/15108
 # Ubuntu 26.04 no longer reads /etc/sysctl.conf, so kernel parameters go to a sysctl.d drop-in
 sysctl_conf='/etc/sysctl.d/99-runner-images.conf'
@@ -98,6 +110,7 @@ grub_dropin='/etc/default/grub.d/99-runner-performance.cfg'
 mkdir -p "$(dirname "$grub_dropin")"
 echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT rootflags=nobarrier,data=writeback,journal_async_commit,commit=30"' | tee "$grub_dropin"
 update-grub
+fi
 
 # Create the test command only in a protected directory.
 validate_opt_directory /usr/local/bin
@@ -126,6 +139,7 @@ if [[ ! -L "$invoke_tests_link" ]]; then
     ln -sT -- "$invoke_tests_target" "$invoke_tests_link"
 fi
 
+if [[ "$live_host" != true ]]; then
 # Disable motd updates metadata
 sed -i 's/ENABLED=1/ENABLED=0/g' /etc/default/motd-news
 
@@ -167,3 +181,4 @@ fi
 # Disable man-db auto update
 echo "set man-db/auto-update false" | debconf-communicate
 dpkg-reconfigure man-db
+fi

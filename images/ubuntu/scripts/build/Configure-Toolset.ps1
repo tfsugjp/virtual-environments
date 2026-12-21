@@ -11,16 +11,38 @@ $env:AGENT_TOOLSDIRECTORY = "/opt/hostedtoolcache"
 $env:RUNNER_TOOL_CACHE = $env:AGENT_TOOLSDIRECTORY
 $env:PATH = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin"
 $env:HOME = "/root"
-$env:PSModulePath = "/usr/local/share/powershell/Modules:/usr/share/powershell/Modules:$PSHOME/Modules"
+$PSModuleAutoLoadingPreference = 'None'
+$env:PSModulePath = "$PSHOME/Modules"
+
+function Assert-ProtectedModuleTree {
+    param([Parameter(Mandatory)] [string]$Path)
+
+    if ([string]::IsNullOrWhiteSpace($env:HELPER_SCRIPTS)) {
+        throw "HELPER_SCRIPTS must identify the build helper directory."
+    }
+    & /usr/bin/python3 -I "$env:HELPER_SCRIPTS/check-build-toolcache.py" $Path
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unsafe PowerShell module path: $Path"
+    }
+}
+
+function Initialize-ProtectedModulePath {
+    # Validate each tree before allowing PowerShell to auto-load from it.
+    Assert-ProtectedModuleTree -Path "$PSHOME/Modules"
+    Assert-ProtectedModuleTree -Path '/usr/local/share/powershell/Modules'
+    $env:PSModulePath = "/usr/local/share/powershell/Modules:$PSHOME/Modules"
+}
 
 if ([string]::IsNullOrWhiteSpace($env:HELPER_SCRIPTS)) {
     throw "HELPER_SCRIPTS must identify the build helper directory."
 }
-& /usr/bin/python3 -I (Join-Path $env:HELPER_SCRIPTS "check-build-toolcache.py") $env:AGENT_TOOLSDIRECTORY
+& /usr/bin/python3 -I "$env:HELPER_SCRIPTS/check-build-toolcache.py" $env:AGENT_TOOLSDIRECTORY
 if ($LASTEXITCODE -ne 0) {
     throw "The protected build toolcache failed validation."
 }
 
+Initialize-ProtectedModulePath
+$PSModuleAutoLoadingPreference = 'All'
 Import-Module "$env:HELPER_SCRIPTS/../tests/Helpers.psm1"
 
 function Get-TCToolVersionPath {
