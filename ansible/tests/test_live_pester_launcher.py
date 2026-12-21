@@ -16,6 +16,61 @@ PWSH = shutil.which("pwsh")
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("bash"), "requires Bash on Linux")
 class LivePesterLauncherTests(unittest.TestCase):
+    def test_launcher_rejects_missing_file_and_extra_arguments(self):
+        script = HELPERS / "invoke-tests.sh"
+        for args in ([], [""], ["Tools", "name", "extra"]):
+            with self.subTest(args=args):
+                result = subprocess.run(["bash", "-e", str(script), *args],
+                                        capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("Usage:", result.stderr)
+
+    @unittest.skipUnless(PWSH, "requires PowerShell")
+    def test_optional_test_name_in_live_and_image_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            helpers, tests = root / "helpers", root / "tests"
+            helpers.mkdir()
+            tests.mkdir()
+            (helpers / "check-build-toolcache.py").write_text("pass\n", encoding="utf-8")
+            (tests / "Helpers.psm1").write_text(
+                "function Invoke-PesterTests {\n"
+                "    param([string]$TestFile, [string]$TestName)\n"
+                "    [Console]::WriteLine('FILE:' + $TestFile)\n"
+                "    [Console]::WriteLine('NAME_BOUND:' + $PSBoundParameters.ContainsKey('TestName'))\n"
+                "    [Console]::WriteLine('NAME:' + $TestName)\n"
+                "}\n"
+                "Export-ModuleMember -Function Invoke-PesterTests\n", encoding="utf-8",
+            )
+            pwsh_root, provisioning, bin_dir = root / "pwsh", root / "provisioning", root / "bin"
+            for path in (pwsh_root, provisioning, bin_dir):
+                path.mkdir()
+            for path, flags in ((pwsh_root / "pwsh", ""),
+                                (bin_dir / "pwsh", "-NoLogo -NoProfile -NonInteractive ")):
+                path.write_text(f'#!/bin/sh\nexec "$TEST_REAL_PWSH" {flags}"$@"\n', encoding="utf-8")
+                path.chmod(0o755)
+            script = root / "invoke-tests.sh"
+            script.write_text(
+                (HELPERS / "invoke-tests.sh").read_text(encoding="utf-8")
+                .replace("/opt/microsoft/powershell/7", str(pwsh_root))
+                .replace("/opt/runner-provisioning", str(provisioning)), encoding="utf-8",
+            )
+            for live in ("true", "false"):
+                env = dict(os.environ, HELPER_SCRIPTS=str(helpers), LIVE_HOST_PROVISIONING=live,
+                           TEST_REAL_PWSH=PWSH, HOME=str(root),
+                           PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+                for args in (["ActionArchiveCache"], ["Android"], ["DotnetSDK"],
+                             ["Tools", "name; exit 9"], ["Tools", ""]):
+                    with self.subTest(live=live, args=args):
+                        result = subprocess.run(["bash", "-e", str(script), *args], env=env,
+                                                capture_output=True, text=True, check=False)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn("FILE:" + args[0], result.stdout)
+                        named = len(args) > 1 and bool(args[1])
+                        self.assertIn("NAME_BOUND:" + str(named), result.stdout)
+                        if named:
+                            self.assertIn("NAME:" + args[1], result.stdout)
+
     def test_run_all_resets_module_paths_before_import(self):
         source = RUN_ALL.read_text(encoding="utf-8")
         reset = source.index("$env:PSModulePath =")
