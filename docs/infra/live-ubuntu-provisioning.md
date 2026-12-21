@@ -18,11 +18,13 @@ The `live_host_provisioning=true` option preserves unrelated logs and temporary 
 
 Use an Ansible controller with the repository, the required collections, SSH access to the selected host and working sudo escalation. Set `INVENTORY` to the absolute path of the approved inventory and `HOST_2404` and `HOST_2604` to single inventory aliases. Keep credentials and host addresses in the private inventory or secret store.
 
-Before each host, confirm its release, free space, current service states and the absence of active runner jobs. Back up the host configuration and relevant data using the site's recovery procedure. Verify that a usable recovery point exists. Stop the affected runners after their jobs finish and record their original states.
+Before each host, confirm its release, free space, current service states and the absence of active runner jobs. Follow the site's recovery procedure for host configuration and unrelated data. Record the active and enablement states of affected runners. Disable their units across any reboot, verify `KillMode=process`, and stop them after jobs finish. Check again for workers after stopping the listeners and wait for any remaining jobs before removing files.
 
 The protection checks reject unsafe paths. Restore affected paths from a verified baseline using scoped maintenance. Stop if the baseline or recovery method cannot be verified.
 
 For verified root-owned Ubuntu directories with mode 0775 or 0777, set `repair_protected_directory_modes=true` alongside live mode. This restores only `/opt`, `/usr/share` and `/usr/local/bin` to 0755, records original modes under `/var/lib/protected-directory-repair`, and leaves their contents unchanged. Existing tree checks still apply.
+
+For an explicitly approved full rebuild, inspect all six managed trees with `images/ubuntu/scripts/helpers/reset-managed-provisioning.py` using `--path` before removing any. After approval to reset, remove each exact path with `--remove --path PATH --confirm RESET-MANAGED-PROVISIONING`, then rebuild from trusted sources. The paths are `/opt/hostedtoolcache`, `/opt/actionarchivecache`, `/imagegeneration`, `/usr/local/.ghcup`, `/usr/local/share/vcpkg` and `/usr/local/lib/android`. Existing tool contents are not backed up. Preserve unrelated entries in `/usr/local/bin`.
 
 ## Preview and Deployment Procedure
 
@@ -38,11 +40,11 @@ Preview both playbooks.
     exit 1
   fi
   cd ansible/ubuntu2404
-  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2404.yml --limit "$HOST_2404" -e live_host_provisioning=true --syntax-check
-  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2404.yml --limit "$HOST_2404" -e live_host_provisioning=true --list-hosts
+  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2404.yml --limit "$HOST_2404" -e 'live_host_provisioning=true repair_protected_directory_modes=true' --syntax-check
+  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2404.yml --limit "$HOST_2404" -e 'live_host_provisioning=true repair_protected_directory_modes=true' --list-hosts
   cd ../ubuntu2604
-  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2604.yml --limit "$HOST_2604" -e live_host_provisioning=true --syntax-check
-  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2604.yml --limit "$HOST_2604" -e live_host_provisioning=true --list-hosts
+  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2604.yml --limit "$HOST_2604" -e 'live_host_provisioning=true repair_protected_directory_modes=true' --syntax-check
+  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2604.yml --limit "$HOST_2604" -e 'live_host_provisioning=true repair_protected_directory_modes=true' --list-hosts
 )
 ```
 
@@ -57,9 +59,9 @@ $targets = @(
 foreach ($target in $targets) {
     Push-Location $target.Directory
     try {
-        ansible-playbook -i $env:INVENTORY $target.Playbook --limit $target.HostAlias -e live_host_provisioning=true --syntax-check
+        ansible-playbook -i $env:INVENTORY $target.Playbook --limit $target.HostAlias -e 'live_host_provisioning=true repair_protected_directory_modes=true' --syntax-check
         if ($LASTEXITCODE -ne 0) { throw 'Syntax check failed.' }
-        ansible-playbook -i $env:INVENTORY $target.Playbook --limit $target.HostAlias -e live_host_provisioning=true --list-hosts
+        ansible-playbook -i $env:INVENTORY $target.Playbook --limit $target.HostAlias -e 'live_host_provisioning=true repair_protected_directory_modes=true' --list-hosts
         if ($LASTEXITCODE -ne 0) { throw 'Host listing failed.' }
     } finally {
         Pop-Location
@@ -77,7 +79,7 @@ After the maintenance checks, deploy to the 24.04 host only.
     exit 1
   fi
   cd ansible/ubuntu2404
-  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2404.yml --limit "$HOST_2404" -e live_host_provisioning=true
+  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2404.yml --limit "$HOST_2404" -e 'live_host_provisioning=true repair_protected_directory_modes=true'
 )
 ```
 
@@ -87,14 +89,14 @@ if (-not $env:INVENTORY -or -not $env:HOST_2404) {
 }
 Push-Location ansible/ubuntu2404
 try {
-    ansible-playbook -i $env:INVENTORY playbooks/ubuntu2404.yml --limit $env:HOST_2404 -e live_host_provisioning=true
+    ansible-playbook -i $env:INVENTORY playbooks/ubuntu2404.yml --limit $env:HOST_2404 -e 'live_host_provisioning=true repair_protected_directory_modes=true'
     if ($LASTEXITCODE -ne 0) { throw 'Provisioning failed. Review the host before proceeding.' }
 } finally {
     Pop-Location
 }
 ```
 
-After verifying the first host and restoring its services, repeat for the 26.04 host.
+Review the first deployment and repeat it on the same host to verify the result. Restore its recorded service states after successful validation, then proceed to the 26.04 host.
 
 ```bash
 (
@@ -104,7 +106,7 @@ After verifying the first host and restoring its services, repeat for the 26.04 
     exit 1
   fi
   cd ansible/ubuntu2604
-  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2604.yml --limit "$HOST_2604" -e live_host_provisioning=true
+  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2604.yml --limit "$HOST_2604" -e 'live_host_provisioning=true repair_protected_directory_modes=true'
 )
 ```
 
@@ -114,14 +116,14 @@ if (-not $env:INVENTORY -or -not $env:HOST_2604) {
 }
 Push-Location ansible/ubuntu2604
 try {
-    ansible-playbook -i $env:INVENTORY playbooks/ubuntu2604.yml --limit $env:HOST_2604 -e live_host_provisioning=true
+    ansible-playbook -i $env:INVENTORY playbooks/ubuntu2604.yml --limit $env:HOST_2604 -e 'live_host_provisioning=true repair_protected_directory_modes=true'
     if ($LASTEXITCODE -ne 0) { throw 'Provisioning failed. Review the host before proceeding.' }
 } finally {
     Pop-Location
 }
 ```
 
-The playbook does not drain runners or create backups. Run one host at a time. A reboot can interrupt Docker, PHP and other services. Live mode sets `NEEDRESTART_MODE=l` to list services requiring restart, but package maintainer scripts may still restart services. Schedule an appropriate maintenance window.
+The playbook does not drain runners or back up tool contents. Run one host at a time. Live mode reboots only when `/run/reboot-required` exists. If `live_host_defer_reboot=true` is also set, the maintenance controller must perform the required reboot and verify reconnection. A reboot can interrupt Docker, PHP and other services. Live mode sets `NEEDRESTART_MODE=l` to list services requiring restart, but package maintainer scripts may still restart services. On 24.04, the PowerShell 7.7 to 7.6 downgrade is allowed only after APT simulation confirms no other package changes or removals. Schedule an appropriate maintenance window.
 
 ## Operations and Verification
 
@@ -131,7 +133,7 @@ Record the deployed commit and the results for each host. These examples describ
 
 ## Rollback and Cleanup
 
-If a task fails, stop before proceeding to the next host. Review the failure and current service states. Restore the original runner states when safe. If the change damaged the host, use the verified recovery point and the site's recovery procedure. Package changes may require a host-level restore. Remove only temporary inventory or artifacts created for this run, following the site's retention rules.
+If a rebuild fails, stop before proceeding to the next host. Keep affected runners stopped and disabled, and retain the private maintenance journal and logs. Correct the cause and resume the rebuild. Repeating a destructive reset requires explicit approval. Restore the recorded runner states only after successful repeat validation. Package changes may require a host-level restore using the site's recovery procedure. Remove only temporary inventory or artifacts created for this run, following the site's retention rules.
 
 ## Sources and Selection Evidence
 
@@ -147,3 +149,4 @@ If a task fails, stop before proceeding to the next host. Review the failure and
 | ------ | ------------------ | ------------- | -------- | --------- | ---------- |
 | 2026-12-21 | Initial record | Live host provisioning runbook | Protect existing services and data during deployment | S1, S2, S3 | Approved Issue #22 plan |
 | 2026-12-21 | Manual restoration only | Scoped directory mode repair | Handle existing hosts with mode 0777 | Issue #22 | Approved in Codex conversation |
+| 2026-12-21 | Scoped directory mode repair | Authorized managed tree rebuilds | Recreate unsafe tool trees without backups and preserve unrelated entries | Issue #22 | Codex conversation |

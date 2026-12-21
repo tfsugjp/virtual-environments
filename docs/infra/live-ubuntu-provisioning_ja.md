@@ -18,11 +18,13 @@
 
 コントローラーにはリポジトリ、必要なコレクション、対象ホストへの SSH 接続と sudo 権限が必要です。`INVENTORY` に承認済みインベントリの絶対パス、`HOST_2404` と `HOST_2604` にそれぞれ一つのホスト別名を設定します。認証情報とホストアドレスは非公開のインベントリか秘密情報の保管先で管理します。
 
-各ホストの OS 版、空き容量、サービス状態、実行中のランナージョブの有無を確認します。運用手順に従って構成と関連データをバックアップし、復旧可能な時点を確認します。ジョブ終了後に対象ランナーを停止し、元の状態を記録します。
+各ホストの OS 版、空き容量、サービス状態、実行中のランナージョブの有無を確認します。ホスト構成と無関係なデータはサイトの復旧手順に従って扱います。対象ランナーの稼働状態と有効化状態を記録します。再起動後も起動しないよう対象ユニットを無効化し、`KillMode=process` を確認して、ジョブ終了後に停止します。リスナー停止後もワーカーを再確認し、残っているジョブの終了を待ってからファイルを削除します。
 
 保護検査が安全でないパスを検出した場合は、信頼できる基準から対象を限定して復元します。基準や復旧方法を確認できない場合は作業を停止します。
 
 公式 Ubuntu の root 所有ディレクトリが 0775 または 0777 の場合、live モードとともに `repair_protected_directory_modes=true` を指定できます。対象は `/opt`、`/usr/share`、`/usr/local/bin` のみで、0755 に戻す前の権限を `/var/lib/protected-directory-repair` に記録します。配下の内容は変更せず、既存のツリー検査を継続します。
+
+全体の再構築が明示的に承認された場合、`images/ubuntu/scripts/helpers/reset-managed-provisioning.py` の `--path` で管理対象の 6 パスをすべて検査してから削除します。リセットの承認後、各パスに `--remove --path PATH --confirm RESET-MANAGED-PROVISIONING` を指定し、信頼できる配布元から再構築します。対象は `/opt/hostedtoolcache`、`/opt/actionarchivecache`、`/imagegeneration`、`/usr/local/.ghcup`、`/usr/local/share/vcpkg`、`/usr/local/lib/android` です。既存ツールの内容はバックアップしません。`/usr/local/bin` の無関係な項目は保持します。
 
 ## 事前確認と展開
 
@@ -38,11 +40,11 @@
     exit 1
   fi
   cd ansible/ubuntu2404
-  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2404.yml --limit "$HOST_2404" -e live_host_provisioning=true --syntax-check
-  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2404.yml --limit "$HOST_2404" -e live_host_provisioning=true --list-hosts
+  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2404.yml --limit "$HOST_2404" -e 'live_host_provisioning=true repair_protected_directory_modes=true' --syntax-check
+  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2404.yml --limit "$HOST_2404" -e 'live_host_provisioning=true repair_protected_directory_modes=true' --list-hosts
   cd ../ubuntu2604
-  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2604.yml --limit "$HOST_2604" -e live_host_provisioning=true --syntax-check
-  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2604.yml --limit "$HOST_2604" -e live_host_provisioning=true --list-hosts
+  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2604.yml --limit "$HOST_2604" -e 'live_host_provisioning=true repair_protected_directory_modes=true' --syntax-check
+  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2604.yml --limit "$HOST_2604" -e 'live_host_provisioning=true repair_protected_directory_modes=true' --list-hosts
 )
 ```
 
@@ -57,9 +59,9 @@ $targets = @(
 foreach ($target in $targets) {
     Push-Location $target.Directory
     try {
-        ansible-playbook -i $env:INVENTORY $target.Playbook --limit $target.HostAlias -e live_host_provisioning=true --syntax-check
+        ansible-playbook -i $env:INVENTORY $target.Playbook --limit $target.HostAlias -e 'live_host_provisioning=true repair_protected_directory_modes=true' --syntax-check
         if ($LASTEXITCODE -ne 0) { throw 'Syntax check failed.' }
-        ansible-playbook -i $env:INVENTORY $target.Playbook --limit $target.HostAlias -e live_host_provisioning=true --list-hosts
+        ansible-playbook -i $env:INVENTORY $target.Playbook --limit $target.HostAlias -e 'live_host_provisioning=true repair_protected_directory_modes=true' --list-hosts
         if ($LASTEXITCODE -ne 0) { throw 'Host listing failed.' }
     } finally {
         Pop-Location
@@ -77,7 +79,7 @@ foreach ($target in $targets) {
     exit 1
   fi
   cd ansible/ubuntu2404
-  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2404.yml --limit "$HOST_2404" -e live_host_provisioning=true
+  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2404.yml --limit "$HOST_2404" -e 'live_host_provisioning=true repair_protected_directory_modes=true'
 )
 ```
 
@@ -87,14 +89,14 @@ if (-not $env:INVENTORY -or -not $env:HOST_2404) {
 }
 Push-Location ansible/ubuntu2404
 try {
-    ansible-playbook -i $env:INVENTORY playbooks/ubuntu2404.yml --limit $env:HOST_2404 -e live_host_provisioning=true
+    ansible-playbook -i $env:INVENTORY playbooks/ubuntu2404.yml --limit $env:HOST_2404 -e 'live_host_provisioning=true repair_protected_directory_modes=true'
     if ($LASTEXITCODE -ne 0) { throw 'Provisioning failed. Review the host before proceeding.' }
 } finally {
     Pop-Location
 }
 ```
 
-最初のホストを検証し、サービスを復元してから、26.04 のホストで繰り返します。
+初回の展開結果を確認し、同じホストに再展開して検証します。成功後に記録したサービス状態へ戻し、26.04 のホストへ進みます。
 
 ```bash
 (
@@ -104,7 +106,7 @@ try {
     exit 1
   fi
   cd ansible/ubuntu2604
-  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2604.yml --limit "$HOST_2604" -e live_host_provisioning=true
+  ansible-playbook -i "$INVENTORY" playbooks/ubuntu2604.yml --limit "$HOST_2604" -e 'live_host_provisioning=true repair_protected_directory_modes=true'
 )
 ```
 
@@ -114,14 +116,14 @@ if (-not $env:INVENTORY -or -not $env:HOST_2604) {
 }
 Push-Location ansible/ubuntu2604
 try {
-    ansible-playbook -i $env:INVENTORY playbooks/ubuntu2604.yml --limit $env:HOST_2604 -e live_host_provisioning=true
+    ansible-playbook -i $env:INVENTORY playbooks/ubuntu2604.yml --limit $env:HOST_2604 -e 'live_host_provisioning=true repair_protected_directory_modes=true'
     if ($LASTEXITCODE -ne 0) { throw 'Provisioning failed. Review the host before proceeding.' }
 } finally {
     Pop-Location
 }
 ```
 
-プレイブックはランナーのジョブ待ちやバックアップを自動で行いません。1 台ずつ作業してください。再起動は Docker、PHP などのサービスを一時停止します。稼働中ホスト向けの設定は `NEEDRESTART_MODE=l` で再起動対象の一覧を出しますが、パッケージの保守スクリプトがサービスを再起動する場合があります。保守時間を確保してください。
+プレイブックはランナーのジョブ待ちやツール内容のバックアップを自動で行いません。1 台ずつ作業してください。live モードは `/run/reboot-required` が存在する場合に再起動します。`live_host_defer_reboot=true` を併用する場合、保守コントローラーが必要な再起動と再接続の確認を行います。再起動は Docker、PHP などのサービスを一時停止します。稼働中ホスト向けの設定は `NEEDRESTART_MODE=l` で再起動対象の一覧を出しますが、パッケージの保守スクリプトがサービスを再起動する場合があります。24.04 の PowerShell 7.7 から 7.6 への変更は、APT の事前検査で他パッケージの変更や削除がない場合に限り許可します。保守時間を確保してください。
 
 ## 運用と検証
 
@@ -131,7 +133,7 @@ Ansible の結果、PowerShell の版、ソフトウェア報告書、検証結�
 
 ## 復旧と後片付け
 
-失敗した場合は次のホストへ進まず、失敗箇所と現在のサービス状態を調べます。安全を確認して元のランナー状態に戻します。ホストに障害が生じた場合は、確認済みの復旧時点と運用手順を使用します。パッケージ変更ではホスト全体の復元が必要になる場合があります。今回作成した一時インベントリと成果物だけを保管方針に従って整理します。
+再構築に失敗した場合は次のホストへ進まず、対象ランナーを停止・無効化したまま、非公開の保守記録とログを保持します。原因を修正して再構築を再開します。破壊的なリセットを繰り返す場合は明示的な承認が必要です。再展開の検証成功後に記録したランナー状態へ戻します。パッケージ変更では、サイトの復旧手順によるホスト全体の復元が必要になる場合があります。今回作成した一時インベントリと成果物だけを保管方針に従って整理します。
 
 ## 情報源
 
@@ -147,3 +149,4 @@ Ansible の結果、PowerShell の版、ソフトウェア報告書、検証結�
 | ------ | -------- | -------- | ------ | -------- | ------ |
 | 2026-12-21 | 初版 | 稼働中ホスト向け運用ガイド | 展開時の既存サービスとデータの保護 | S1, S2, S3 | Issue #22 の承認済み計画 |
 | 2026-12-21 | 手動復元のみ | 限定的な権限修復を追加 | 既存ホストの 0777 対応 | Issue #22 | Codex 会話で承認 |
+| 2026-12-21 | 限定的な権限修復 | 承認済みの管理対象再構築 | 既存ツールを退避せず再構築し、無関係な項目を保持するため | Issue #22 | Codex 会話 |
