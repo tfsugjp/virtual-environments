@@ -1,8 +1,11 @@
 Import-Module "$PSScriptRoot/../helpers/Common.Helpers.psm1"
 
+# Live provisioning preserves host-wide settings that image builds configure.
+$liveHost = $env:LIVE_HOST_PROVISIONING -eq 'true'
+
 # The $env:AGENT_NAME and $env:RUNNER_NAME are predefined variables for the ADO pipelines and for the GitHub actions respectively.
 # If the test is running on the ADO pipeline or on the GitHub actions, the test will be skipped
-Describe "Disk free space" -Skip:(-not [String]::IsNullOrEmpty($env:AGENT_NAME) -or -not [String]::IsNullOrEmpty($env:RUNNER_NAME)) {
+Describe "Disk free space" -Skip:($liveHost -or -not [String]::IsNullOrEmpty($env:AGENT_NAME) -or -not [String]::IsNullOrEmpty($env:RUNNER_NAME)) {
     It "Image has enough free space" {
         $diskInfo = Get-PSDrive "/"
         $totalSpaceGB = [math]::Floor(($diskInfo.Used + $diskInfo.Free) / 1GB)
@@ -14,7 +17,7 @@ Describe "Disk free space" -Skip:(-not [String]::IsNullOrEmpty($env:AGENT_NAME) 
     }
 }
 
-Describe "Azure resource disk mount timeout" {
+Describe "Azure resource disk mount timeout" -Skip:$liveHost {
     It "cloud-init drop-in exists" {
         "/etc/cloud/cloud.cfg.d/99-azure-resource-disk-timeout.cfg" | Should -Exist
     }
@@ -25,7 +28,7 @@ Describe "Azure resource disk mount timeout" {
     }
 }
 
-Describe "fwupd removed" {
+Describe "fwupd removed" -Skip:$liveHost {
     It "Is not present on box" {
         $systemctlOutput = & systemctl list-units fwupd-refresh.timer --no-legend
         # When disabled the output looks like this:
@@ -39,7 +42,7 @@ Describe "fwupd removed" {
 }
 
 # https://github.com/actions/runner-images/issues/14777
-Describe "tmp.mount masked" -Skip:(-not (Test-IsUbuntu26)) {
+Describe "tmp.mount masked" -Skip:($liveHost -or -not (Test-IsUbuntu26)) {
     It "tmp.mount is masked" {
         & systemctl is-enabled tmp.mount | Should -Be "masked"
     }
@@ -50,7 +53,7 @@ Describe "tmp.mount masked" -Skip:(-not (Test-IsUbuntu26)) {
 }
 
 # https://github.com/actions/runner-images/issues/15177
-Describe "/tmp emptied at boot" {
+Describe "/tmp emptied at boot" -Skip:$liveHost {
     It "tmpfiles rule for /tmp is D" {
         $rule = & systemd-tmpfiles --cat-config | Where-Object { $_ -match '^[^#\s]\S*\s+/tmp\s' }
         $rule | Should -Match '^D\s+/tmp\s'
@@ -64,7 +67,7 @@ Describe "/tmp emptied at boot" {
 
 # https://github.com/actions/runner-images/issues/15108
 # Kernel parameters set in configure-environment.sh must be applied after reboot
-Describe "Kernel parameters" {
+Describe "Kernel parameters" -Skip:$liveHost {
     BeforeAll {
         function Get-SystemValidationSysctl {
             param([string]$Name)
@@ -92,7 +95,7 @@ Describe "Kernel parameters" {
 
 # https://github.com/actions/runner-images/issues/13770
 # Linux kernel 6.17 changed read_ahead_kb from 128 to 4096 on Azure VMs, causing I/O thrashing
-Describe "ReadAhead udev rule" -Skip:(Test-IsUbuntu22) {
+Describe "ReadAhead udev rule" -Skip:($liveHost -or (Test-IsUbuntu22)) {
     It "udev rule file exists" {
         "/etc/udev/rules.d/99-readahead.rules" | Should -Exist
     }
@@ -113,7 +116,7 @@ Describe "ReadAhead udev rule" -Skip:(Test-IsUbuntu22) {
     }
 }
 
-Describe "Root filesystem performance options" {
+Describe "Root filesystem performance options" -Skip:$liveHost {
     It "GRUB drop-in sets the root filesystem mount options" {
         $content = Get-Content "/etc/default/grub.d/99-runner-performance.cfg" -Raw
         $content | Should -Match "rootflags=nobarrier,data=writeback,journal_async_commit,commit=30"
@@ -131,7 +134,7 @@ Describe "Root filesystem performance options" {
     }
 }
 
-Describe "Dpkg options" {
+Describe "Dpkg options" -Skip:$liveHost {
     It "Package unpacking is configured with --force-unsafe-io" {
         $dpkgOptions = (apt-config dump "Dpkg::Options") -join "`n"
         $dpkgOptions | Should -Match "--force-unsafe-io"
