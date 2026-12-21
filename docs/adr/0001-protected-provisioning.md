@@ -27,7 +27,9 @@ An operating runner host can contain unrelated services, logs and temporary file
 
 Keep privileged build scripts and caches in root-owned, non-writable directories. Check every path component before using it, reject links or unsafe permissions where they could redirect privileged writes, and stage updates privately with recovery on failure. Runner-writable caches remain separate and are updated without executing their contents as root.
 
-Restore unsafe existing paths only from a verified baseline, using a scoped maintenance procedure. Stop if the baseline or recovery cannot be established. For live hosts, preserve unrelated logs and temporary files, and reboot only when a documented requirement exists. Run hosts sequentially after their jobs finish and restore their previous service states.
+Use `/opt/runner-provisioning` for privileged tool commands. Exclude `/usr/local/bin` and `/usr/local/sbin` from privileged search paths and preserve unrelated entries in those directories.
+
+For explicitly authorized live rebuilds, remove and recreate only the managed trees `/opt/hostedtoolcache`, `/opt/actionarchivecache`, `/imagegeneration`, `/usr/local/.ghcup`, `/usr/local/share/vcpkg`, and `/usr/local/lib/android` from trusted sources. Existing tool contents are not backed up. If rebuilding fails, keep affected runners stopped and retain the maintenance record and logs for a resumed rebuild. On Ubuntu 24.04, permit the approved PowerShell 7.7 to 7.6 downgrade only after APT simulation confirms that no other packages change or are removed. For live hosts, preserve unrelated logs and temporary files, and reboot only when required. Run hosts sequentially after their jobs finish and restore their previous service states after successful validation.
 
 ## Consequences and Review Triggers
 
@@ -45,3 +47,4 @@ The checks fail closed on unexpected ownership, links or permissions. Existing h
 | Date | Previous decision summary | New decision summary | Reason | Source IDs | Approval reference |
 | ------ | --------------------------- | ---------------------- | -------- | ------------ | -------------------- |
 | 2026-12-21 | Initial decision | Protected staging and live-host provisioning | Repeatable deployment on existing hosts | S1, S2 | Approved Issue #22 plan in Codex conversation |
+| 2026-12-21 | Protected staging and live-host provisioning | Managed tree rebuilds and isolated privileged search paths | Repair existing tool permission inconsistencies | Issue #22 | Approved in Codex conversation |
