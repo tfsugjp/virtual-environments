@@ -367,7 +367,9 @@
       {{ (_runtime_system_environment.content | b64decode).splitlines()
          | select('match', '^PSModulePath=') | list }}
     _runtime_unit_module_paths: >-
-      {{ _runtime_unit_environment | regex_findall('(?:^| )[\"]?PSModulePath=([^\" ]+)[\"]?(?= |$)') }}
+      {{ _runtime_unit_environment
+         | regex_findall('(?:^| )(?:"PSModulePath=([^"]+)"|PSModulePath=([^" ]+))(?= |$)')
+         | map('join', '') | list }}
   when: live_host_provisioning | default(false) | bool
   no_log: true
 
@@ -375,23 +377,39 @@
   ansible.builtin.assert:
     that:
       - _runtime_runner_module_paths | length <= 1
-      - _runtime_system_module_paths | length <= 1
       - _runtime_unit_module_paths | length <= 1
+      - >-
+        (_runtime_unit_environment | regex_findall('(?:^| )"?PSModulePath=') | length)
+        == (_runtime_unit_module_paths | length)
+      - >-
+        (_runtime_runner_module_paths | select('match', _runtime_runner_module_path_line_pattern) | list | length)
+        == (_runtime_runner_module_paths | length)
+      - >-
+        (_runtime_system_module_paths | select('match', _runtime_module_path_line_pattern) | list | length)
+        == (_runtime_system_module_paths | length)
+      - >-
+        (_runtime_unit_module_paths | select('match', _runtime_module_path_value_pattern) | list | length)
+        == (_runtime_unit_module_paths | length)
       - >-
         (_runtime_runner_module_paths | length > 0) or
         ((_runtime_unit_environment_files | length == 0) and
          (not (_runtime_unit_environment is search('(^| )[\"]?PSModulePath=') ) or
           _runtime_unit_module_paths | length == 1))
     fail_msg: "The runner's effective PowerShell module path requires manual resolution."
+  vars:
+    _runtime_module_path_value_pattern: '^/[A-Za-z0-9_./+@% ,=-]+(?::/[A-Za-z0-9_./+@% ,=-]+)*$'
+    _runtime_module_path_line_pattern: '^PSModulePath=(?:"/[A-Za-z0-9_./+@% ,=-]+(?::/[A-Za-z0-9_./+@% ,=-]+)*"|/[A-Za-z0-9_./+@%=-]+(?::/[A-Za-z0-9_./+@%=-]+)*)$'
+    _runtime_runner_module_path_line_pattern: '^PSModulePath=(?:"/[A-Za-z0-9_./+@% ,=-]+(?::/[A-Za-z0-9_./+@% ,=-]+)*"|/[A-Za-z0-9_./+@% ,=-]+(?::/[A-Za-z0-9_./+@% ,=-]+)*)$'
   when: live_host_provisioning | default(false) | bool
   no_log: true
 
 - name: Preserve the existing live PowerShell module path
   ansible.builtin.set_fact:
+    # PAM applies the last /etc/environment assignment when the key is repeated.
     _runtime_original_module_path: >-
-      {{ (_runtime_runner_module_paths[0].split('=', 1)[1] if _runtime_runner_module_paths | length else
+      {{ (_runtime_runner_module_paths[0].split('=', 1)[1] | trim('"') if _runtime_runner_module_paths | length else
           (_runtime_unit_module_paths[0] if _runtime_unit_module_paths | length else
-           (_runtime_system_module_paths[0].split('=', 1)[1] | trim('"') if _runtime_system_module_paths | length else ''))) }}
+           (_runtime_system_module_paths[-1].split('=', 1)[1] | trim('"') if _runtime_system_module_paths | length else ''))) }}
     _runtime_protected_module_paths:
       - /opt/runner-provisioning/powershell-az-modules
       - /opt/runner-provisioning/powershell-modules
