@@ -51,6 +51,99 @@ mv() { native_stage_move "$@"; }
         return self.run_function(shell + extra + '\nstage_post_generation "$1" "$2"',
                                  source, destination, env={"FIXTURE_ROOT": str(self.root)})
 
+    def make_legacy_stage(self, path):
+        self.make_stage(path, "untrusted legacy")
+        path.chmod(0o777)
+        for entry in path.iterdir():
+            entry.chmod(0o777)
+
+    def stage_legacy(self, source, destination, extra=""):
+        # Permit only the disposable fixture pair in place of the production pair.
+        pair = r'''
+is_legacy_post_generation_pair() {
+    [[ "$1" == "$FIXTURE_ROOT/source" && "$2" == "$FIXTURE_ROOT/dest" ]]
+}
+'''
+        return self.stage(source, destination, pair + extra)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux directory and mount semantics required")
+    def test_exact_legacy_stage_is_replaced_without_using_its_contents(self):
+        source, dest = self.root / "source", self.root / "dest"
+        self.make_stage(source, "trusted replacement")
+        self.make_legacy_stage(dest)
+        result = self.stage_legacy(source, dest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(source.exists())
+        self.assertEqual((dest / "cleanup-logs.sh").read_text(), "trusted replacement")
+        self.assertEqual(list(self.root.glob(".post-generation.*")), [])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux directory and mount semantics required")
+    def test_legacy_stage_rejects_extra_link_and_unexpected_modes(self):
+        source, dest = self.root / "source", self.root / "dest"
+        self.make_stage(source, "trusted replacement")
+        self.make_legacy_stage(dest)
+        outside = self.root / "outside"
+        outside.write_text("untouched")
+        extra = dest / "unrelated"
+        extra.write_text("keep")
+        self.assertNotEqual(self.stage_legacy(source, dest).returncode, 0)
+        self.assertEqual(extra.read_text(), "keep")
+        extra.unlink()
+        entry = dest / "cleanup-logs.sh"
+        entry.unlink()
+        entry.symlink_to(outside)
+        self.assertNotEqual(self.stage_legacy(source, dest).returncode, 0)
+        self.assertTrue(entry.is_symlink())
+        entry.unlink()
+        os.link(outside, entry)
+        self.assertNotEqual(self.stage_legacy(source, dest).returncode, 0)
+        entry.unlink()
+        entry.write_text("legacy")
+        entry.chmod(0o666)
+        self.assertNotEqual(self.stage_legacy(source, dest).returncode, 0)
+        self.assertEqual(outside.read_text(), "untouched")
+        self.assertTrue(source.exists())
+        self.assertEqual(list(self.root.glob(".post-generation.*")), [])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux directory and mount semantics required")
+    def test_legacy_stage_rolls_back_unchanged_if_publication_fails(self):
+        source, dest = self.root / "source", self.root / "dest"
+        self.make_stage(source, "trusted replacement")
+        self.make_legacy_stage(dest)
+        failure = r'''
+mv() {
+    if [[ "$1" == -T && "$2" == -n && "$4" == */new ]]; then return 1; fi
+    native_stage_move "$@"
+}
+'''
+        result = self.stage_legacy(source, dest, failure)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o777)
+        self.assertEqual((dest / "cleanup-logs.sh").read_text(), "untrusted legacy")
+        self.assertTrue(source.exists())
+        self.assertEqual(list(self.root.glob(".post-generation.*")), [])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux directory and mount semantics required")
+    def test_legacy_stage_retains_unexpected_entries_after_publication(self):
+        source, dest = self.root / "source", self.root / "dest"
+        self.make_stage(source, "trusted replacement")
+        self.make_legacy_stage(dest)
+        race = r'''
+mv() {
+    native_stage_move "$@" || return 1
+    if [[ "$1" == -T && "$2" == -n && "$4" == */new ]]; then
+        printf '%s' keep > "${4%/new}/previous/unrelated"
+    fi
+}
+'''
+        result = self.stage_legacy(source, dest, race)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((dest / "cleanup-logs.sh").read_text(), "trusted replacement")
+        stages = list(self.root.glob(".post-generation.*"))
+        self.assertEqual(len(stages), 1)
+        self.assertEqual((stages[0] / "previous/unrelated").read_text(), "keep")
+        self.assertEqual(stat.S_IMODE((stages[0] / "previous").stat().st_mode), 0o700)
+
     def test_stage_moves_then_reuses_and_updates_destination(self):
         source, dest = self.root / "source", self.root / "dest"
         self.make_stage(source)

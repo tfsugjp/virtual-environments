@@ -112,6 +112,78 @@ finally:
 PYTHON
 }
 
+is_legacy_post_generation_pair() {
+    [[ $1 == /imagegeneration/post-generation && $2 == /opt/post-generation ]]
+}
+
+validate_legacy_post_generation() {
+    local directory=$1 action=$2
+    validate_protected_parent "$directory" || return 1
+    /usr/bin/python3 -I - "$directory" "$EUID" "$action" <<'PYTHON'
+import os
+import re
+import stat
+import sys
+
+path, owner, action = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+group = 0 if owner == 0 else os.getegid()
+required = {"cleanup-logs.sh", "environment-variables.sh", "systemd-linger.sh"}
+acl_names = {"system.posix_acl_access", "system.posix_acl_default"}
+if action not in ("inspect", "dispose"):
+    sys.exit("Invalid legacy post-generation action")
+if action == "dispose":
+    parent = os.path.dirname(path)
+    parent_info = os.lstat(parent)
+    if (os.path.basename(path) != "previous" or not re.fullmatch(r"\.post-generation\.[A-Za-z0-9]{8}", os.path.basename(parent))
+            or not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_uid != owner
+            or stat.S_IMODE(parent_info.st_mode) != 0o700):
+        sys.exit("Legacy disposal requires a private post-generation stage")
+with open("/proc/self/mountinfo", encoding="utf-8") as mounts:
+    for line in mounts:
+        fields = line.split()
+        if len(fields) < 5:
+            sys.exit("Invalid mount information")
+        mount = re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), fields[4])
+        if mount == path or mount.startswith(path + "/"):
+            sys.exit("Mount in legacy post-generation directory")
+
+fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+try:
+    info = os.fstat(fd)
+    if (info.st_uid != owner or info.st_gid != group or stat.S_IMODE(info.st_mode) != 0o777
+            or acl_names.intersection(os.listxattr(fd))):
+        sys.exit("Unexpected legacy post-generation directory metadata")
+    # Revoke directory writes only after it has been renamed into private staging.
+    # No legacy file is opened, read, executed, or given additional permissions.
+    if action == "dispose":
+        os.fchmod(fd, 0o700)
+    if set(os.listdir(fd)) != required:
+        sys.exit("Unexpected legacy post-generation entries")
+    entries = {}
+    for name in required:
+        entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        xattrs = os.listxattr(f"/proc/self/fd/{fd}/{name}", follow_symlinks=False)
+        if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != owner or entry.st_gid != group
+                or entry.st_dev != info.st_dev or entry.st_nlink != 1
+                or stat.S_IMODE(entry.st_mode) != 0o777 or acl_names.intersection(xattrs)):
+            sys.exit(f"Unexpected legacy post-generation entry: {name}")
+        entries[name] = (entry.st_dev, entry.st_ino)
+    if action == "dispose":
+        for name, identity in entries.items():
+            entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if (entry.st_dev, entry.st_ino) != identity or entry.st_nlink != 1:
+                sys.exit(f"Legacy post-generation entry changed: {name}")
+            os.unlink(name, dir_fd=fd)
+finally:
+    os.close(fd)
+if action == "dispose":
+    current = os.lstat(path)
+    if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
+        sys.exit("Legacy post-generation directory changed")
+    os.rmdir(path)
+PYTHON
+}
+
 validate_protected_directory() {
     local directory=$1 unsafe
     [[ -d "$directory" && ! -L "$directory" ]] || {
@@ -126,7 +198,7 @@ validate_protected_directory() {
 }
 
 stage_post_generation() (
-    local source=$1 destination=$2 temporary= published=false
+    local source=$1 destination=$2 temporary= published=false legacy=false
     if [[ "$source" == "$destination" || "$source" == "$destination/"* ||
           "$destination" == "$source/"* || "$source" == "/" || "$destination" == "/" ]]; then
         echo "Invalid post-generation paths" >&2
@@ -135,7 +207,13 @@ stage_post_generation() (
     validate_protected_parent "$source" || return 1
     validate_protected_parent "$destination" || return 1
     if [[ -e "$destination" || -L "$destination" ]]; then
-        validate_post_generation "$destination" || return 1
+        if is_legacy_post_generation_pair "$source" "$destination" &&
+           [[ -d "$destination" && ! -L "$destination" && $(stat -c '%a' -- "$destination") == 777 ]]; then
+            validate_legacy_post_generation "$destination" inspect || return 1
+            legacy=true
+        else
+            validate_post_generation "$destination" || return 1
+        fi
     fi
     if [[ ! -e "$source" && ! -L "$source" ]]; then
         validate_post_generation "$destination" || return 1
@@ -145,20 +223,25 @@ stage_post_generation() (
     # Only copy a verified, protected source into a private staging directory.
     temporary=$(mktemp -d "${destination%/*}/.post-generation.XXXXXXXX") || return 1
     cleanup_stage() {
-        if [[ "$published" != true && -d "$temporary/previous" ]]; then
+        if [[ "$published" != true && ( -e "$temporary/previous" || -L "$temporary/previous" ) ]]; then
             if [[ -e "$destination" || -L "$destination" ]] ||
                ! mv -T -n -- "$temporary/previous" "$destination" ||
                [[ -e "$temporary/previous" ]]; then
                 echo "Could not restore $destination; retained $temporary/previous" >&2
                 return 1
             fi
+        elif [[ "$legacy" == true && ( -e "$temporary/previous" || -L "$temporary/previous" ) ]]; then
+            if ! validate_legacy_post_generation "$temporary/previous" dispose; then
+                echo "Could not safely dispose legacy directory; retained $temporary/previous" >&2
+                return 1
+            fi
         fi
         rm -rf -- "$temporary"
     }
-    trap cleanup_stage EXIT
+    trap 'stage_status=$?; cleanup_stage || stage_status=1; exit "$stage_status"' EXIT
     cp -a "$source" "$temporary/incoming" || return 1
     validate_post_generation "$temporary/incoming" || return 1
-    if [[ -d "$destination" ]]; then
+    if [[ -d "$destination" && "$legacy" != true ]]; then
         cp -a "$destination" "$temporary/new" || return 1
         cp -a "$temporary/incoming/." "$temporary/new/" || return 1
     else
