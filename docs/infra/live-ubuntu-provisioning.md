@@ -22,6 +22,8 @@ Before each host, confirm its release, free space, current service states and th
 
 The protection checks reject unsafe paths. Restore affected paths from a verified baseline using scoped maintenance. Stop if the baseline or recovery method cannot be verified.
 
+For verified root-owned Ubuntu directories with mode 0775 or 0777, set `repair_protected_directory_modes=true` alongside live mode. This restores only `/opt`, `/usr/share` and `/usr/local/bin` to 0755, records original modes under `/var/lib/protected-directory-repair`, and leaves their contents unchanged. Existing tree checks still apply.
+
 ## Preview and Deployment Procedure
 
 Run the examples from the repository root on the controller. The PowerShell examples require PowerShell 7 and Ansible on the controller. The preview checks syntax and lists the selected hosts. Confirm each list contains exactly the intended host before applying.
@@ -144,3 +146,4 @@ If a task fails, stop before proceeding to the next host. Review the failure and
 | Date | Previous summary | New summary | Reason | Sources | Approval |
 | ------ | ------------------ | ------------- | -------- | --------- | ---------- |
 | 2026-12-21 | Initial record | Live host provisioning runbook | Protect existing services and data during deployment | S1, S2, S3 | Approved Issue #22 plan |
+| 2026-12-21 | Manual restoration only | Scoped directory mode repair | Handle existing hosts with mode 0777 | Issue #22 | Approved in Codex conversation |
