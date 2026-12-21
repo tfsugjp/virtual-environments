@@ -18,7 +18,7 @@ An operating runner host can contain unrelated services, logs and temporary file
 ## Alternatives
 
 | Option | Requirement fit | Benefits | Costs / risks | Evidence |
-|--------|-----------------|----------|---------------|----------|
+| -------- | ----------------- | ---------- | --------------- | ---------- |
 | Recursively change permissions | Poor | Simple to apply | Can promote untrusted content and damage system permissions | Project inspection |
 | Keep image-only provisioning | Partial | Retains image behavior | Unsafe cleanup and unconditional reboot on live hosts | Project inspection |
 | Protected staging and a live-host mode | Good | Preserves image behavior and limits live-host impact | Requires explicit preflight, recovery and tests | Project inspection, S1, S2 |
@@ -36,12 +36,12 @@ The checks fail closed on unexpected ownership, links or permissions. Existing h
 ## Sources
 
 | ID | Title | Exact URL | Checked on | Relevant claim / section | Relevance |
-|----|-------|-----------|------------|--------------------------|-----------|
+| ---- | ------- | ----------- | ------------ | -------------------------- | ----------- |
 | S1 | Understanding privilege escalation: become | <https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_privilege_escalation.html> | 2026-12-21 | Privilege escalation and temporary module files | Supports restricting privileged execution paths |
 | S2 | ansible.builtin.reboot module | <https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/reboot_module.html> | 2026-12-21 | Reboot and connection verification | Supports waiting for a host after a required reboot |
 
 ## Change History
 
 | Date | Previous decision summary | New decision summary | Reason | Source IDs | Approval reference |
-|------|---------------------------|----------------------|--------|------------|--------------------|
+| ------ | --------------------------- | ---------------------- | -------- | ------------ | -------------------- |
 | 2026-12-21 | Initial decision | Protected staging and live-host provisioning | Repeatable deployment on existing hosts | S1, S2 | Approved Issue #22 plan in Codex conversation |
