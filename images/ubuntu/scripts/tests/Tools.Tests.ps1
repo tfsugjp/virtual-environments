@@ -78,24 +78,24 @@ Describe "Docker" {
     It "docker client" {
         $version=(Get-ToolsetContent).docker.components | Where-Object { $_.package -eq 'docker-ce-cli' } | Select-Object -ExpandProperty version
         If ($version -ne "latest") {
-            $(sudo docker version --format '{{.Client.Version}}') | Should -BeLike "*$version*"
+            $(sudo /usr/bin/docker version --format '{{.Client.Version}}') | Should -BeLike "*$version*"
         }else{
-            "sudo docker version --format '{{.Client.Version}}'" | Should -ReturnZeroExitCode
+            "sudo /usr/bin/docker version --format '{{.Client.Version}}'" | Should -ReturnZeroExitCode
         }
     }
 
     It "docker server" {
         $version=(Get-ToolsetContent).docker.components | Where-Object { $_.package -eq 'docker-ce' } | Select-Object -ExpandProperty version
         If ($version -ne "latest") {
-            $(sudo docker version --format '{{.Server.Version}}') | Should -BeLike "*$version*"
+            $(sudo /usr/bin/docker version --format '{{.Server.Version}}') | Should -BeLike "*$version*"
         }else{
-            "sudo docker version --format '{{.Server.Version}}'" | Should -ReturnZeroExitCode
+            "sudo /usr/bin/docker version --format '{{.Server.Version}}'" | Should -ReturnZeroExitCode
         }
     }
 
     It "docker client/server versions match" {
-        $clientVersion = $(sudo docker version --format '{{.Client.Version}}')
-        $serverVersion = $(sudo docker version --format '{{.Server.Version}}')
+        $clientVersion = $(sudo /usr/bin/docker version --format '{{.Client.Version}}')
+        $serverVersion = $(sudo /usr/bin/docker version --format '{{.Server.Version}}')
         $clientVersion | Should -Be $serverVersion
     }
 
@@ -265,7 +265,7 @@ Describe "Heroku" -Skip:((-not (Test-IsUbuntu22-X64))) {
     }
 }
 
-Describe "Homebrew" {
+Describe "Homebrew" -Skip:($env:LIVE_HOST_PROVISIONING -eq 'true') {
     It "homebrew" {
         "/home/linuxbrew/.linuxbrew/bin/brew --version" | Should -ReturnZeroExitCode
     }
@@ -331,10 +331,36 @@ Describe "Containers" {
     }
 
     # https://github.com/actions/runner-images/issues/7753
-    It "podman networking" -TestCases "podman CNI plugins" {
-        "podman network create -d bridge test-net" | Should -ReturnZeroExitCode
-        "podman network ls" | Should -Not -OutputTextMatchingRegex "Error"
-        "podman network rm test-net" | Should -ReturnZeroExitCode
+    It "podman networking" {
+        if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+            # Live hosts may have networks in use. Inspect them without creating one.
+            & podman network ls
+            $LASTEXITCODE | Should -Be 0
+            return
+        }
+
+        $networkToken = [guid]::NewGuid().ToString('N')
+        $networkName = "runner-test-$networkToken"
+        $created = $false
+        try {
+            & podman network create --driver bridge --label "runner-validation=$networkToken" $networkName
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create the test network.' }
+            $created = $true
+            & podman network ls
+            $LASTEXITCODE | Should -Be 0
+        } finally {
+            if ($created) {
+                $inspection = & podman network inspect $networkName
+                if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the test network for cleanup.' }
+                $networks = @(($inspection -join "`n") | ConvertFrom-Json -ErrorAction Stop)
+                if ($networks.Count -ne 1 -or $networks[0].name -ne $networkName -or
+                    $networks[0].labels.'runner-validation' -ne $networkToken) {
+                    throw 'Test network ownership could not be verified; leaving it untouched.'
+                }
+                & podman network rm $networkName
+                if ($LASTEXITCODE -ne 0) { throw 'Could not remove the test network.' }
+            }
+        }
     }
 
     # https://github.com/actions/runner-images/issues/15182
@@ -375,7 +401,9 @@ Describe "Containers" {
 
 Describe "nvm" {
     It "nvm" {
-        "source /etc/skel/.nvm/nvm.sh && nvm --version" | Should -ReturnZeroExitCode
+        & /usr/bin/env -i 'PATH=/usr/sbin:/usr/bin:/sbin:/bin' 'NVM_DIR=/opt/runner-provisioning/nvm' `
+            /bin/bash --noprofile --norc -c '. "$NVM_DIR/nvm.sh" && nvm --version'
+        $LASTEXITCODE | Should -Be 0
     }
 }
 
@@ -432,30 +460,30 @@ Describe "Kotlin" {
 }
 
 Describe "Ninja" {
-    BeforeAll {
-        New-item -Path "/tmp/ninjaproject" -ItemType Directory -Force
-@'
-cmake_minimum_required(VERSION 3.10)
-project(NinjaTest NONE)
-'@ | Out-File -FilePath "/tmp/ninjaproject/CMakeLists.txt"
-    }
-
     It "Make a simple ninja project" {
-        "cmake -GNinja -S /tmp/ninjaproject -B /tmp/ninjaproject" | Should -ReturnZeroExitCode
-    }
-
-    It "build.ninja file should exist" {
-        $buildFilePath = Join-Path "/tmp/ninjaproject" "build.ninja"
-        $buildFilePath | Should -Exist
+        $projectPath = Join-Path ([System.IO.Path]::GetTempPath()) ("ninjaproject-" + [guid]::NewGuid().ToString('N'))
+        $created = $false
+        try {
+            New-Item -Path $projectPath -ItemType Directory -ErrorAction Stop | Out-Null
+            $created = $true
+            Set-Content -LiteralPath (Join-Path $projectPath 'CMakeLists.txt') -Encoding utf8 -ErrorAction Stop -Value @(
+                'cmake_minimum_required(VERSION 3.10)'
+                'project(NinjaTest NONE)'
+            )
+            & cmake -G Ninja -S $projectPath -B $projectPath
+            $LASTEXITCODE | Should -Be 0
+            (Join-Path $projectPath 'build.ninja') | Should -Exist
+        } finally {
+            if ($created) {
+                Remove-Item -LiteralPath $projectPath -Recurse -Force -ErrorAction Stop
+            }
+        }
     }
 
     It "Ninja" {
         "ninja --version" | Should -ReturnZeroExitCode
     }
 
-    AfterAll {
-        Remove-Item -Path "/tmp/ninjaproject" -Recurse -Force
-    }
 }
 
 Describe "AWF" -Skip:(Test-IsUbuntu22) {

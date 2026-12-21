@@ -6,7 +6,11 @@
 
 # Invoke the trusted helper directly when privileged PATH excludes local bin.
 invoke_tests() {
-    /usr/bin/bash "$HELPER_SCRIPTS/invoke-tests.sh" "$@"
+    if [[ ${live_host:-false} == true ]]; then
+        LIVE_HOST_PROVISIONING=true /usr/bin/bash "$HELPER_SCRIPTS/invoke-tests.sh" "$@"
+    else
+        /usr/bin/bash "$HELPER_SCRIPTS/invoke-tests.sh" "$@"
+    fi
 }
 
 # A live installation must never change the state of an existing package.

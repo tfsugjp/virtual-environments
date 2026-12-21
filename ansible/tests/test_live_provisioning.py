@@ -14,6 +14,14 @@ def task(text, name):
 
 
 class LiveProvisioning(unittest.TestCase):
+    def test_play_environment_exposes_live_mode_only_for_live_hosts(self):
+        for release in ("ubuntu2404", "ubuntu2604"):
+            with self.subTest(release=release):
+                play = (ANSIBLE / release / f"playbooks/{release}.yml").read_text()
+                self.assertIn("'LIVE_HOST_PROVISIONING': 'true'", play)
+                self.assertIn("'NEEDRESTART_MODE': 'l'", play)
+                self.assertIn("if (live_host_provisioning | default(false) | bool) else {}", play)
+
     def test_live_provisioning_preserves_system_limits_and_apt_sources(self):
         roles = ANSIBLE / "ubuntu2404/roles"
         base = (roles / "system_base/tasks/main.yml").read_text()

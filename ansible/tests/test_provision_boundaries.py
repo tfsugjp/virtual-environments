@@ -208,11 +208,30 @@ class ProvisionBoundaries(unittest.TestCase):
         self.assertTrue(environment["no_log"])
         self.assertIn("LIVE_HOST_PROVISIONING", str(environment))
         self.assertIn(":".join(verify["loop"]), str(environment))
+        verify_bin = by_name["Verify the protected provisioning bin for live validation"]
+        self.assertIn("--provisioning-bin", verify_bin["ansible.builtin.command"]["argv"])
+        self.assertIn("live_host_provisioning", verify_bin["when"])
+        live_path = "/usr/local/share/vcpkg:/opt/runner-provisioning/bin:/usr/local/.ghcup/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        self.assertIn(live_path, str(environment))
+        self.assertLess(tasks.index(verify_bin), tasks.index(environment))
         outputs = by_name["Generate and collect validation outputs"]["block"]
         for task in (next(t for t in outputs if t["name"] == "Generate software report"),
                      next(t for t in outputs if t["name"] == "Run all tests"),
                      by_name["Post-build validation"]):
             self.assertIn("_validation_build_environment", task["environment"])
+
+    def test_validation_uses_verified_haskell_tools(self):
+        tasks = yaml.safe_load((ROLES / "validation/tasks/validation_run.yml").read_text())
+        by_name = {task["name"]: task for task in tasks}
+        verify = by_name["Verify the protected Haskell installation for validation"]
+        self.assertIn("/usr/local/.ghcup", verify["ansible.builtin.command"]["argv"])
+        self.assertIn("check-build-toolcache.py", str(verify))
+        required = by_name["Require the protected Haskell executables"]
+        self.assertEqual(required["loop"], ["ghcup", "cabal", "ghc"])
+        environment = by_name["Set the protected validation environment"]["ansible.builtin.set_fact"]
+        self.assertIn("/usr/local/.ghcup/bin", environment["_validation_build_environment"]["PATH"].split(":"))
+        self.assertEqual(environment["_validation_build_environment"]["GHCUP_INSTALL_BASE_PREFIX"], "/usr/local")
+        self.assertLess(tasks.index(verify), tasks.index(by_name["Set the protected validation environment"]))
 
     def test_live_runner_preserves_existing_powershell_module_paths(self):
         tasks = yaml.safe_load((ROLES / "validation/tasks/runner_runtime_environment.yml").read_text())

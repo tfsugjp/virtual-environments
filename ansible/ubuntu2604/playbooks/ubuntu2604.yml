@@ -7,7 +7,8 @@
     {{ {'AGENT_TOOLSDIRECTORY': agent_tools_directory,
         'RUNNER_TOOL_CACHE': agent_tools_directory,
         'PATH': _protected_path | default('/usr/sbin:/usr/bin')}
-       | combine({'NEEDRESTART_MODE': 'l'} if (live_host_provisioning | default(false) | bool) else {}) }}
+       | combine({'NEEDRESTART_MODE': 'l', 'LIVE_HOST_PROVISIONING': 'true'}
+         if (live_host_provisioning | default(false) | bool) else {}) }}
 
   vars_files:
     - ../group_vars/all.yml

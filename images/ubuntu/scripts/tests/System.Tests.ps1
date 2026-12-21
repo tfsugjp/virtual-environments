@@ -65,16 +65,28 @@ Describe "/tmp emptied at boot" {
 # https://github.com/actions/runner-images/issues/15108
 # Kernel parameters set in configure-environment.sh must be applied after reboot
 Describe "Kernel parameters" {
+    BeforeAll {
+        function Get-SystemValidationSysctl {
+            param([string]$Name)
+
+            if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+                & /usr/bin/sudo /usr/sbin/sysctl -n $Name
+            } else {
+                sudo sysctl -n $Name
+            }
+        }
+    }
+
     It "<Name> is <Value>" -TestCases @(
         @{ Name = "fs.inotify.max_user_watches"; Value = "655360" }
         @{ Name = "fs.inotify.max_user_instances"; Value = "1280" }
         @{ Name = "vm.mmap_rnd_bits"; Value = "28" }
     ) {
-        (sudo sysctl -n $Name) | Should -Be $Value
+        (Get-SystemValidationSysctl -Name $Name) | Should -Be $Value
     }
 
     It "vm.max_map_count is at least 262144" {
-        [int](sudo sysctl -n vm.max_map_count) | Should -BeGreaterOrEqual 262144
+        [int](Get-SystemValidationSysctl -Name vm.max_map_count) | Should -BeGreaterOrEqual 262144
     }
 }
 

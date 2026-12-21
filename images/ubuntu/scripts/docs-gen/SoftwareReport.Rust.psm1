@@ -1,4 +1,15 @@
 function Initialize-RustEnvironment {
+    $provisioningRoot = "/opt/runner-provisioning"
+    if ($env:LIVE_HOST_PROVISIONING -eq "true" -or
+        (Test-Path -LiteralPath "$provisioningRoot/bin/rustup" -PathType Leaf)) {
+        # Live reports always use the protected toolchain. New images use it
+        # too, while older images retain their existing skeleton installation.
+        $env:PATH = "$provisioningRoot/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        $env:RUSTUP_HOME = "$provisioningRoot/rustup"
+        $env:CARGO_HOME = "$provisioningRoot/cargo"
+        return
+    }
+
     $env:PATH = "/etc/skel/.cargo/bin:/etc/skel/.rustup/bin:$($env:PATH)"
     $env:RUSTUP_HOME = "/etc/skel/.rustup"
     $env:CARGO_HOME = "/etc/skel/.cargo"

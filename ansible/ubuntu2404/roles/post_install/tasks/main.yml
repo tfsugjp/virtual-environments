@@ -10,6 +10,7 @@
   become: false  # Homebrew must be installed as non-root user
   register: homebrew_result
   changed_when: "'Installing' in homebrew_result.stdout or 'installed' in homebrew_result.stdout.lower()"
+  when: not (live_host_provisioning | default(false) | bool)
 
 - name: Configure Snap
   ansible.builtin.shell: "{{ installer_script_folder }}/configure-snap.sh"

@@ -6,6 +6,13 @@ param (
     [string] $OutputDirectory
 )
 
+# PowerShell can prepend default module paths during startup. Live reporting
+# uses only the protected trees validated by the provisioning controller.
+if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+    $env:PSModulePath = @('/opt/runner-provisioning/powershell-az-modules',
+        '/opt/runner-provisioning/powershell-modules', "$PSHOME/Modules") -join ':'
+}
+
 $global:ErrorActionPreference = "Stop"
 $global:ErrorView = "NormalView"
 Set-StrictMode -Version Latest
@@ -74,12 +81,16 @@ $packageManagement.AddToolVersion("RubyGems", $(Get-GemVersion))
 $packageManagement.AddToolVersion("Vcpkg", $(Get-VcpkgVersion))
 $packageManagement.AddToolVersion("Yarn", $(Get-YarnVersion))
 $packageManagement.AddHeader("Environment variables").AddTable($(Build-PackageManagementEnvironmentTable))
-$packageManagement.AddHeader("Homebrew note").AddNote(@'
+if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+    $packageManagement.AddHeader("Homebrew note").AddNote("Homebrew is unavailable for live provisioning. Existing installations are left unchanged.")
+} else {
+    $packageManagement.AddHeader("Homebrew note").AddNote(@'
 Location: /home/linuxbrew
 Note: Homebrew is pre-installed on image but not added to PATH.
 run the eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)" command
 to accomplish this.
 '@)
+}
 
 # Project Management
 $projectManagement = $installedSoftware.AddHeader("Project Management")
