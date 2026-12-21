@@ -65,8 +65,13 @@ class UbuntuToolcache(unittest.TestCase):
                 self.assertFalse(task["changed_when"])
         for target in ("ubuntu2404", "ubuntu2604"):
             play = read_yaml(ROOT / f"ansible/{target}/playbooks/{target}.yml")[0]
-            self.assertIn("require_protected_opt.yml", play["pre_tasks"][0]["ansible.builtin.import_tasks"])
-            self.assertIn("always", play["pre_tasks"][0]["tags"])
+            repair, guard = play["pre_tasks"][:2]
+            self.assertIn("repair_protected_directory_modes.yml", repair["ansible.builtin.import_tasks"])
+            self.assertEqual(repair["when"], ["live_host_provisioning | default(false) | bool",
+                                              "repair_protected_directory_modes | default(false) | bool"])
+            self.assertIn("always", repair["tags"])
+            self.assertIn("require_protected_opt.yml", guard["ansible.builtin.import_tasks"])
+            self.assertIn("always", guard["tags"])
 
     def test_installers_and_validation_receive_directory(self):
         expected = {

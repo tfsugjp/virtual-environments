@@ -225,7 +225,10 @@ validate_opt_directory "$2"
             with self.subTest(release=release):
                 playbook = ROOT / f"ansible/{release}/playbooks/{release}.yml"
                 tasks = playbook.read_text().split("  pre_tasks:", 1)[1]
-                self.assertTrue(tasks.lstrip().startswith("- name: Verify the system tools directory"))
+                self.assertTrue(tasks.lstrip().startswith("- name: Optionally repair allowlisted system directory modes"))
+                repair = tasks.index("- name: Optionally repair allowlisted system directory modes")
+                guard = tasks.index("- name: Verify the system tools directory")
+                self.assertLess(repair, guard)
                 self.assertIn("import_tasks: " + relative, tasks.split("- name: Verify SSH connectivity", 1)[0])
                 self.assertEqual((playbook.parent / relative).resolve(), common.resolve())
 
