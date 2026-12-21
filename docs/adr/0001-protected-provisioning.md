@@ -37,8 +37,8 @@ The checks fail closed on unexpected ownership, links or permissions. Existing h
 
 | ID | Title | Exact URL | Checked on | Relevant claim / section | Relevance |
 |----|-------|-----------|------------|--------------------------|-----------|
-| S1 | Understanding privilege escalation: become | https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_privilege_escalation.html | 2026-12-21 | Privilege escalation and temporary module files | Supports restricting privileged execution paths |
-| S2 | ansible.builtin.reboot module | https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/reboot_module.html | 2026-12-21 | Reboot and connection verification | Supports waiting for a host after a required reboot |
+| S1 | Understanding privilege escalation: become | <https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_privilege_escalation.html> | 2026-12-21 | Privilege escalation and temporary module files | Supports restricting privileged execution paths |
+| S2 | ansible.builtin.reboot module | <https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/reboot_module.html> | 2026-12-21 | Reboot and connection verification | Supports waiting for a host after a required reboot |
 
 ## Change History
 

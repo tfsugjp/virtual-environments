@@ -37,8 +37,8 @@ Ubuntu 24.04 と 26.04 は構築ロールを共有する。既存のスクリプ
 
 | ID | 文書 | 正確な URL | 確認日 | 関連箇所 | 判断との関係 |
 |----|------|------------|--------|----------|--------------|
-| S1 | Understanding privilege escalation: become | https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_privilege_escalation.html | 2026-12-21 | 権限昇格と一時モジュールファイル | 特権実行パスの制限を支える |
-| S2 | ansible.builtin.reboot module | https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/reboot_module.html | 2026-12-21 | 再起動と接続確認 | 必要な再起動後の復帰確認を支える |
+| S1 | Understanding privilege escalation: become | <https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_privilege_escalation.html> | 2026-12-21 | 権限昇格と一時モジュールファイル | 特権実行パスの制限を支える |
+| S2 | ansible.builtin.reboot module | <https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/reboot_module.html> | 2026-12-21 | 再起動と接続確認 | 必要な再起動後の復帰確認を支える |
 
 ## 変更履歴
 
