@@ -164,6 +164,36 @@ class RuntimeToolcacheSync(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Absolute source symlink"):
             self.sync()
 
+    def test_private_java_link_requires_exact_version_and_validated_tree(self):
+        version = "11.0.33-100000001"
+        java = self.source / "Java_Temurin-Hotspot_jdk" / version
+        java.mkdir(parents=True)
+        target = f"/opt/runner-provisioning/jdk-11-{version}"
+        (java / "x64").symlink_to(target, target_is_directory=True)
+        (java / "x64.complete").touch()
+        with mock.patch.object(SYNC, "validate_jdk_target") as ancestors, \
+                mock.patch.object(SYNC, "validate_private_jdk_tree") as tree:
+            self.assertEqual(self.sync(), {"published": 1, "existing": 0})
+            ancestors.assert_called_with(target, os.geteuid())
+            tree.assert_called_with(target)
+            self.assertEqual(os.readlink(self.runtime / "Java_Temurin-Hotspot_jdk" / version / "x64"), target)
+            tree.side_effect = ValueError("unsafe JDK tree")
+            with self.assertRaisesRegex(ValueError, "unsafe JDK tree"):
+                self.sync()
+
+        path = f"Java_Temurin-Hotspot_jdk/{version}/x64"
+        for name, destination, layout in (
+            (path, target.replace("jdk-11-", "jdk-17-"), "toolcache"),
+            (path, target.replace("100000001", "100000002"), "toolcache"),
+            (path, target + "/../other", "toolcache"),
+            (path, target.replace("/opt/runner-provisioning/", "/tmp/"), "toolcache"),
+            (path, target, "snapshot"),
+            (path.replace("/x64", "/other"), target, "toolcache"),
+        ):
+            with self.subTest(name=name, destination=destination, layout=layout):
+                with self.assertRaisesRegex(ValueError, "Absolute source symlink"):
+                    SYNC.map_link(destination, str(Path(name).parent), name, os.geteuid(), str(self.source), layout)
+
     def test_repeated_version_compares_relocated_arch_link(self):
         version = self.source / "Node" / "20.1.0"
         (version / "actual-x64").mkdir(parents=True)

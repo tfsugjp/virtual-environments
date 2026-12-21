@@ -4,6 +4,7 @@
 import argparse
 import ctypes
 import hashlib
+import importlib.util
 import os
 import posixpath
 import re
@@ -17,6 +18,7 @@ from contextlib import contextmanager
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 SNAPSHOT_MARKER = ".runner-sync-complete"
+JAVA_VERSION = r"[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z]+(?:[.][0-9A-Za-z]+)*)?"
 
 
 def identity(info):
@@ -67,6 +69,15 @@ def validate_jdk_target(target, uid):
         os.close(fd)
 
 
+def validate_private_jdk_tree(target):
+    """Apply the same protected-tree checks used when publishing the JDK."""
+    checker_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-build-toolcache.py")
+    spec = importlib.util.spec_from_file_location("protected_build_toolcache", checker_path)
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+    checker.check_build_toolcache(target, allow_jdk_link=False)
+
+
 def map_link(target, parent, path, uid, source_root, layout):
     if posixpath.isabs(target):
         normalized = posixpath.normpath(target)
@@ -77,6 +88,14 @@ def map_link(target, parent, path, uid, source_root, layout):
             jdk = re.fullmatch(r"/usr/lib/jvm/temurin-([0-9]+)-jdk-(amd64|arm64)", target)
             if layout == "toolcache" and cache and jdk and cache[1] == jdk[1]:
                 validate_jdk_target(target, uid)
+                return target
+            private_cache = re.fullmatch(r"Java_Temurin-Hotspot_jdk/(" + JAVA_VERSION + r")/(x64|arm64)", path)
+            private_jdk = re.fullmatch(r"/opt/runner-provisioning/jdk-([0-9]+)-(" + JAVA_VERSION + r")", target)
+            if (layout == "toolcache" and private_cache and private_jdk
+                    and private_jdk[1] == private_cache[1].split(".", 1)[0]
+                    and private_jdk[2] == private_cache[1]):
+                validate_jdk_target(target, uid)
+                validate_private_jdk_tree(target)
                 return target
             raise ValueError(f"Absolute source symlink: {path}")
     resolved = posixpath.normpath(posixpath.join(parent, target))
