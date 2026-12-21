@@ -86,12 +86,14 @@ class LiveInstallerBoundaries(unittest.TestCase):
                     self.assertNotEqual(resolve([invalid]).returncode, 0)
             self.assertNotEqual(resolve([asset, {**asset, "hash": "b" * 128}]).returncode, 0)
 
-    def test_sdk_archive_rejects_links_traversal_and_setid(self):
+    def test_sdk_archive_rejects_unsafe_links_traversal_and_setid(self):
         source = (BUILD / "install-dotnetcore-sdk.sh").read_text(encoding="utf-8")
-        marker = '/usr/bin/python3 -I - "$archive" <<' + "'PYTHON'\n"
+        marker = '/usr/bin/python3 -I - "$archive" "$stage/dotnet" <<' + "'PYTHON'\n"
         code = source.split(marker, 1)[1].split("\nPYTHON", 1)[0]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sdk.tar.gz"
+            destination = Path(directory) / "dotnet"
+            destination.mkdir()
             for name, kind, mode, expected in (
                 ("./", tarfile.DIRTYPE, 0o755, True),
                 ("./dotnet", tarfile.REGTYPE, 0o755, True),
@@ -110,9 +112,64 @@ class LiveInstallerBoundaries(unittest.TestCase):
                         elif kind == tarfile.REGTYPE:
                             item.size = 1
                         archive.addfile(item, io.BytesIO(b"x") if kind == tarfile.REGTYPE else None)
-                    result = subprocess.run([sys.executable, "-I", "-c", code, str(path)],
+                    result = subprocess.run([sys.executable, "-I", "-c", code, str(path), str(destination)],
                                             text=True, capture_output=True, check=False)
                     self.assertEqual(result.returncode == 0, expected, result.stderr)
+
+    def test_sdk_archive_allows_only_confined_links(self):
+        source = (BUILD / "install-dotnetcore-sdk.sh").read_text(encoding="utf-8")
+        marker = '/usr/bin/python3 -I - "$archive" "$stage/dotnet" <<' + "'PYTHON'\n"
+        code = source.split(marker, 1)[1].split("\nPYTHON", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "sdk.tar.gz"
+            destination = root / "dotnet"
+            destination.mkdir()
+
+            def validate(items):
+                with tarfile.open(archive, "w:gz") as stream:
+                    for name, kind, target in items:
+                        item = tarfile.TarInfo(name)
+                        item.type = kind
+                        if kind == tarfile.SYMTYPE:
+                            item.linkname = target
+                        elif kind == tarfile.REGTYPE:
+                            item.size = 1
+                        stream.addfile(item, io.BytesIO(b"x") if item.size else None)
+                return subprocess.run([sys.executable, "-I", "-c", code, str(archive), str(destination)],
+                                      text=True, capture_output=True, check=False)
+
+            base = [("./sdk/es/resource.dll", tarfile.REGTYPE, ""),
+                    ("./sdk/Roslyn/es/resource.dll", tarfile.SYMTYPE, "../../es/resource.dll"),
+                    ("./sdk/format", tarfile.SYMTYPE, "Roslyn")]
+            result = validate(base)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for extra in (
+                [("./sdk/escape", tarfile.SYMTYPE, "../../outside")],
+                [("./sdk/escape", tarfile.SYMTYPE, "/etc/passwd")],
+                [("./sdk/dangling", tarfile.SYMTYPE, "missing")],
+                [("./sdk/a", tarfile.SYMTYPE, "b"), ("./sdk/b", tarfile.SYMTYPE, "a")],
+                [("./sdk/escape", tarfile.SYMTYPE, "later/../outside"),
+                 ("./sdk/later", tarfile.SYMTYPE, ".."), ("./sdk/outside", tarfile.REGTYPE, "")],
+                [("./sdk/format/child", tarfile.REGTYPE, "")],
+                [("./sdk/hard", tarfile.LNKTYPE, "sdk/es/resource.dll")],
+            ):
+                with self.subTest(extra=extra):
+                    self.assertNotEqual(validate(base + extra).returncode, 0)
+            (destination / "sdk/es").mkdir(parents=True)
+            existing = destination / "sdk/es/resource.dll"
+            existing.write_bytes(b"old")
+            outside = root / "outside"
+            outside.write_bytes(b"unchanged")
+            (destination / "sdk/format").symlink_to(outside)
+            result = validate(base)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(existing.exists())
+            self.assertFalse((destination / "sdk/format").is_symlink())
+            self.assertEqual(outside.read_bytes(), b"unchanged")
+            shutil.rmtree(destination / "sdk")
+            (destination / "sdk").symlink_to(root, target_is_directory=True)
+            self.assertNotEqual(validate(base).returncode, 0)
 
     @unittest.skipUnless(PWSH and os.name == "posix" and Path("/bin/bash").exists(), "Linux PowerShell is required")
     def test_live_go_publishes_only_validated_tools(self):

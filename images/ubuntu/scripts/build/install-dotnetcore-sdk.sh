@@ -68,9 +68,6 @@ if is_ubuntu26; then
     install_dotnet_packages libicu78
 fi
 
-# Install .NET SDKs and Runtimes
-mkdir -p /usr/share/dotnet
-
 sdks=()
 for version in ${dotnet_versions[@]}; do
     release_url="https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/${version}/releases.json"
@@ -147,11 +144,28 @@ PYTHON
         download_with_retry "$sdk_url" "$archive" >/dev/null
         read -r actual _ < <(sha512sum -- "$archive")
         [[ "$actual" == "$sdk_hash" ]] || { echo ".NET SDK checksum mismatch: $sdk" >&2; exit 1; }
-        /usr/bin/python3 -I - "$archive" <<'PYTHON'
+        /usr/bin/python3 -I - "$archive" "$stage/dotnet" <<'PYTHON'
+import os
+import posixpath
+import stat
 import sys
 import tarfile
 
-with tarfile.open(sys.argv[1], "r:gz") as archive:
+archive_path, destination = sys.argv[1:]
+entries = {}
+directories = {"."}
+links = {}
+
+
+def reject(name):
+    sys.exit("Unsafe .NET SDK archive entry: " + name)
+
+
+def safe_text(value):
+    return value and "\\" not in value and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+
+
+with tarfile.open(archive_path, "r:gz") as archive:
     for member in archive:
         name = member.name
         if name in (".", "./") and member.isdir():
@@ -159,10 +173,92 @@ with tarfile.open(sys.argv[1], "r:gz") as archive:
         while name.startswith("./"):
             name = name[2:]
         parts = name.rstrip("/").split("/")
-        if (name.startswith("/") or any(part in ("", ".", "..") for part in parts)
-                or "\\" in name or any(ord(c) < 32 for c in name)
-                or member.mode & 0o6000 or not (member.isdir() or member.isfile())):
-            sys.exit("Unsafe .NET SDK archive entry: " + member.name)
+        if (not safe_text(name) or name.startswith("/") or any(part in ("", ".", "..") for part in parts)
+                or member.mode & 0o6000 or not (member.isdir() or member.isfile() or member.issym())):
+            reject(member.name)
+        name = "/".join(parts)
+        kind = "directory" if member.isdir() else "link" if member.issym() else "file"
+        if name in entries and not (kind == entries[name] == "directory"):
+            reject(member.name)
+        entries[name] = kind
+        parent = posixpath.dirname(name)
+        while parent:
+            directories.add(parent)
+            parent = posixpath.dirname(parent)
+        if kind == "directory":
+            directories.add(name)
+        elif kind == "link":
+            target = member.linkname
+            if not safe_text(target) or target.startswith("/"):
+                reject(member.name)
+            links[name] = target
+
+# A member must never be extracted through another member's symlink.
+for name in entries:
+    parent = posixpath.dirname(name)
+    while parent:
+        if parent in entries and entries[parent] != "directory":
+            reject(name)
+        parent = posixpath.dirname(parent)
+
+targets = {}
+for name, target in links.items():
+    # Resolve after reading all entries so forward references cannot hide a
+    # symlink in an intermediate component.
+    components = name.split("/")[:-1]
+    parts = target.split("/")
+    for index, part in enumerate(parts):
+        if part == "..":
+            if not components:
+                reject(name)
+            components.pop()
+        elif part not in ("", "."):
+            components.append(part)
+        current = "/".join(components) or "."
+        if index < len(parts) - 1 and current not in directories:
+            reject(name)
+    targets[name] = "/".join(components) or "."
+
+for name, target in targets.items():
+    visited = {name}
+    while target in targets:
+        if target in visited:
+            reject(name)
+        visited.add(target)
+        target = targets[target]
+    if target not in entries and target not in directories:
+        reject(name)
+
+# Previous SDKs share the staging directory. Reject existing symlink
+# ancestors and directory collisions before tar writes any files.
+if not stat.S_ISDIR(os.lstat(destination).st_mode):
+    sys.exit("Unsafe .NET SDK staging directory")
+remove = []
+for name, kind in entries.items():
+    path = destination
+    parts = name.split("/")
+    for index, part in enumerate(parts):
+        path = os.path.join(path, part)
+        try:
+            info = os.lstat(path)
+            mode = info.st_mode
+        except FileNotFoundError:
+            break
+        if index < len(parts) - 1:
+            if not stat.S_ISDIR(mode):
+                reject(name)
+        elif ((kind == "directory" and not stat.S_ISDIR(mode))
+              or (kind != "directory" and not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)))):
+            reject(name)
+        elif kind != "directory":
+            if stat.S_ISREG(mode) and info.st_nlink != 1:
+                reject(name)
+            remove.append(path)
+
+# Remove only verified leaf entries after the entire archive has passed
+# validation. Tar can then extract without following old links.
+for path in remove:
+    os.unlink(path)
 PYTHON
         tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$stage/dotnet"
         rm -- "$archive"
@@ -207,6 +303,9 @@ NUGET
     PATH="$PROVISIONING_BIN:$PATH" invoke_tests "DotnetSDK"
     exit 0
 fi
+
+# Install .NET SDKs and Runtimes in the image build.
+mkdir -p /usr/share/dotnet
 
 ## Download installer from dot.net
 DOTNET_INSTALL_SCRIPT="https://dot.net/v1/dotnet-install.sh"
