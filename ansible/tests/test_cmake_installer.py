@@ -28,9 +28,14 @@ class CMakeInstaller(unittest.TestCase):
         self.installer = self.root / "installer.sh"
         self.installer.write_text('''#!/bin/bash
 set -e
+exclude_subdir=false
 for arg in "$@"; do
-    case "$arg" in --prefix=*) prefix=${arg#--prefix=} ;; esac
+    case "$arg" in
+        --prefix=*) prefix=${arg#--prefix=} ;;
+        --exclude-subdir) exclude_subdir=true ;;
+    esac
 done
+[[ "$exclude_subdir" == true && -d "$prefix" && ! -L "$prefix" ]] || exit 42
 mkdir -p "$prefix/bin"
 for name in cmake ctest cpack; do
     printf '#!/bin/sh\\nexit 0\\n' > "$prefix/bin/$name"

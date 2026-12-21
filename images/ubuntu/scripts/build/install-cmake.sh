@@ -78,6 +78,8 @@ if [[ ! -d "$cmake_root" ]]; then
         exit 1
     }
     use_checksum_comparison "$installer" "${external_hash,,}"
+    # The CMake self-extractor requires an existing prefix with --exclude-subdir.
+    mkdir -m 0755 -- "$installer_stage/cmake"
     /usr/bin/bash "$installer" --prefix="$installer_stage/cmake" --exclude-subdir
     validate_build_toolcache_stage "$HELPER_SCRIPTS" "$installer_stage/cmake"
     mv -T -n -- "$installer_stage/cmake" "$cmake_root"
