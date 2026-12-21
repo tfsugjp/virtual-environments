@@ -1,4 +1,12 @@
 ---
+- name: Require live provisioning when deferring a reboot
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (live_host_defer_reboot | default(false) | bool) or
+        (live_host_provisioning | default(false) | bool)
+    fail_msg: "Reboot deferral is available only for live host provisioning."
+
 - name: Inspect the system tools directory without following links
   ansible.builtin.stat:
     path: /opt
@@ -32,8 +40,6 @@
     - /usr/bin
     - /usr/sbin
     - /usr/local
-    - /usr/local/bin
-    - /usr/local/sbin
     - /usr/share
   register: _system_directories
   become: true
@@ -51,10 +57,6 @@
   loop_control:
     label: "{{ item.item }}"
 
-- name: Use the verified system executable search path
-  ansible.builtin.set_fact:
-    _protected_path: /usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
-
 - name: Require the protected build toolcache path
   ansible.builtin.assert:
     that:
@@ -64,13 +66,30 @@
       - imagedata_file == image_folder ~ '/imagedata.json'
     fail_msg: "Privileged provisioning requires the protected build toolcache and image generation paths."
 
-- name: Verify local executable entries before any changes
+- name: Verify the provisioning executable directory before creating it
   ansible.builtin.script:
-    cmd: "{{ playbook_dir }}/../../../images/ubuntu/scripts/helpers/check-build-toolcache.py --local-bin"
+    cmd: "{{ playbook_dir }}/../../../images/ubuntu/scripts/helpers/check-build-toolcache.py --provisioning-bin"
     executable: /usr/bin/python3 -I
   become: true
   changed_when: false
   check_mode: false
+
+- name: Create protected provisioning directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    follow: false
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - /opt/runner-provisioning
+    - /opt/runner-provisioning/bin
+  become: true
+
+- name: Use the verified system executable search path
+  ansible.builtin.set_fact:
+    _protected_path: /usr/sbin:/usr/bin:/sbin:/bin:/opt/runner-provisioning/bin
 
 - name: Verify the build toolcache before any changes
   ansible.builtin.script:

@@ -34,7 +34,7 @@ Describe "Swift" {
     }
 
     It "libsourcekitd" {
-        "/usr/local/lib/libsourcekitdInProc.so" | Should -Exist
+        "/opt/runner-provisioning/swift/usr/lib/libsourcekitdInProc.so" | Should -Exist
     }
 }
 

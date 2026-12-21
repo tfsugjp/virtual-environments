@@ -5,39 +5,41 @@
 ##  Supply chain security: CMake - checksum validation
 ################################################################################
 
-# Source the helpers for use with the script
-source $HELPER_SCRIPTS/install.sh
-source $HELPER_SCRIPTS/os.sh
+source "$HELPER_SCRIPTS/install.sh"
+source "$HELPER_SCRIPTS/os.sh"
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
 
 if is_x64; then
-	cmake_arch="x86_64"
+    cmake_arch=x86_64
 elif is_arm64; then
-	cmake_arch="aarch64"
+    cmake_arch=aarch64
 else
-	echo "Unsupported architecture"
-	exit 1
+    echo "Unsupported architecture" >&2
+    exit 1
 fi
 
 cmake_version=$(get_toolset_value .cmake.version)
-
-# Test to see if the software in question is already installed, if not install it
-echo "Checking to see if the installer script has already been run"
-if command -v cmake; then
-    echo "cmake is already installed"
-else
-	# Download script to install CMake
-	download_url=$(resolve_github_release_asset_url "Kitware/CMake" "endswith(\"inux-$cmake_arch.sh\")" "$cmake_version")
-	curl -fsSL "${download_url}" -o cmakeinstall.sh
-
-	# Supply chain security - CMake
-	hash_url=$(resolve_github_release_asset_url "Kitware/CMake" "endswith(\"SHA-256.txt\")" "$cmake_version")
-	external_hash=$(get_checksum_from_url "$hash_url" "linux-$cmake_arch.sh" "SHA256")
-	use_checksum_comparison "cmakeinstall.sh" "$external_hash"
-
-	# Install CMake and remove the install script
-	chmod +x cmakeinstall.sh \
-	&& ./cmakeinstall.sh --prefix=/usr/local --exclude-subdir \
-	&& rm cmakeinstall.sh
+[[ $cmake_version =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || {
+    echo "Invalid CMake version: $cmake_version" >&2
+    exit 1
+}
+cmake_root="$PROVISIONING_PREFIX/cmake-$cmake_version"
+validate_build_toolcache_stage "$HELPER_SCRIPTS" "$cmake_root"
+if [[ ! -d "$cmake_root" ]]; then
+    installer_stage=$(create_build_toolcache_stage)
+    trap 'rm -rf -- "$installer_stage"' EXIT
+    download_url=$(resolve_github_release_asset_url "Kitware/CMake" "endswith(\"inux-$cmake_arch.sh\")" "$cmake_version")
+    installer=$(download_with_retry "$download_url" "$installer_stage/cmake.sh")
+    hash_url=$(resolve_github_release_asset_url "Kitware/CMake" "endswith(\"SHA-256.txt\")" "$cmake_version")
+    external_hash=$(get_checksum_from_url "$hash_url" "linux-$cmake_arch.sh" "SHA256")
+    use_checksum_comparison "$installer" "$external_hash"
+    /usr/bin/bash "$installer" --prefix="$installer_stage/cmake" --exclude-subdir
+    validate_build_toolcache_stage "$HELPER_SCRIPTS" "$installer_stage/cmake"
+    mv -T -- "$installer_stage/cmake" "$cmake_root"
+    validate_build_toolcache_stage "$HELPER_SCRIPTS" "$cmake_root"
 fi
-
-invoke_tests "Tools" "Cmake"
+for name in cmake ctest cpack; do
+    link_provisioning_tool "$(realpath -e -- "$cmake_root/bin/$name")" "$name"
+done
+PATH="$PROVISIONING_BIN:$PATH" invoke_tests "Tools" "Cmake"

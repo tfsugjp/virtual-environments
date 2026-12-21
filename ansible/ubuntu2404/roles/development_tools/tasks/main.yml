@@ -18,7 +18,8 @@
   ansible.builtin.shell: >-
     {{ item | quote }} {{ '--live-host' if
       (live_host_provisioning | default(false) | bool) and
-      (item | basename) in ['install-azure-cli.sh', 'install-kubernetes-tools.sh'] else '' }}
+      (item | basename) in ['install-azure-cli.sh', 'install-container-tools.sh',
+                           'install-kubernetes-tools.sh'] else '' }}
   loop:
     - "{{ installer_script_folder }}/install-actions-cache.sh"
     - "{{ installer_script_folder }}/install-azcopy.sh"
@@ -40,7 +41,9 @@
   tags: ['cloud', 'containers']
 
 - name: Install Ruby (runner-images script)
-  ansible.builtin.shell: "{{ installer_script_folder }}/install-ruby.sh"
+  ansible.builtin.shell: >-
+    {{ (installer_script_folder ~ '/install-ruby.sh') | quote }}
+    {{ '--live-host' if (live_host_provisioning | default(false) | bool) else '' }}
   environment:
     AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
@@ -93,7 +96,8 @@
   ansible.builtin.shell: >-
     {{ item | quote }} {{ '--live-host' if
       (live_host_provisioning | default(false) | bool) and
-      (item | basename) == 'install-swift.sh' else '' }}
+      (item | basename) in ['install-clang.sh', 'install-swift.sh', 'install-gcc-compilers.sh',
+                           'install-gfortran.sh'] else '' }}
   loop:
     - "{{ installer_script_folder }}/install-clang.sh"
     - "{{ installer_script_folder }}/install-swift.sh"
@@ -141,7 +145,7 @@
   ansible.builtin.shell: >-
     {{ item | quote }} {{ '--live-host' if
       (live_host_provisioning | default(false) | bool) and
-      (item | basename) == 'install-java-tools.sh' else '' }}
+      (item | basename) in ['install-java-tools.sh', 'install-rust.sh', 'install-php.sh'] else '' }}
   loop:
     - "{{ installer_script_folder }}/install-java-tools.sh"
     - "{{ installer_script_folder }}/install-rust.sh"
@@ -176,7 +180,19 @@
     state: present
     update_cache: false
   become: true
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not (live_host_provisioning | default(false) | bool)
+  tags: ['languages', 'python']
+
+- name: Ensure python-is-python3 on a live host
+  ansible.builtin.shell: |
+    source {{ (helper_script_folder ~ '/install.sh') | quote }}
+    install_live_apt_packages python-is-python3
+  args:
+    executable: /bin/bash
+  become: true
+  register: live_python_apt_result
+  changed_when: "'0 newly installed' not in live_python_apt_result.stdout"
+  when: not ansible_check_mode and (live_host_provisioning | default(false) | bool)
   tags: ['languages', 'python']
 
 - name: Make NVM installer rerunnable (remove /etc/skel/.nvm)
@@ -199,7 +215,7 @@
   ansible.builtin.shell: >-
     {{ item | quote }} {{ '--live-host' if
       (live_host_provisioning | default(false) | bool) and
-      (item | basename) in ['install-nvm.sh', 'install-pypy.sh'] else '' }}
+      (item | basename) in ['install-nvm.sh', 'install-python.sh', 'install-pypy.sh'] else '' }}
   loop:
     - "{{ installer_script_folder }}/install-julia.sh"
     - "{{ installer_script_folder }}/install-nvm.sh"
@@ -322,13 +338,30 @@
     state: present
     update_cache: false
   environment:
-    PATH: /usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+    PATH: /usr/sbin:/usr/bin:/sbin:/bin:/opt/runner-provisioning/bin
   become: true
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not (live_host_provisioning | default(false) | bool)
+  tags: ['misc']
+
+- name: Install missing common APT packages on a live host
+  ansible.builtin.shell: |
+    source {{ (helper_script_folder ~ '/install.sh') | quote }}
+    install_live_apt_packages {{ (toolset.apt.common_packages + toolset.apt.cmd_packages)
+      | map('regex_replace', '^netcat$', 'netcat-openbsd') | unique | map('quote') | join(' ') }}
+  args:
+    executable: /bin/bash
+  become: true
+  register: live_common_apt_result
+  changed_when: "'0 newly installed' not in live_common_apt_result.stdout"
+  when: not ansible_check_mode and (live_host_provisioning | default(false) | bool)
   tags: ['misc']
 
 - name: Install development tools (batch 8 - Misc Tools)
-  ansible.builtin.shell: "{{ item }}"
+  ansible.builtin.shell: >-
+    {{ item | quote }} {{ '--live-host' if
+      (live_host_provisioning | default(false) | bool) and
+      (item | basename) in ['install-git.sh', 'install-git-lfs.sh', 'install-github-cli.sh',
+                           'install-dotnetcore-sdk.sh', 'install-zstd.sh', 'configure-dpkg.sh'] else '' }}
   loop:
     - "{{ installer_script_folder }}/install-git.sh"
     - "{{ installer_script_folder }}/install-git-lfs.sh"

@@ -42,7 +42,7 @@ Describe "Java-Tools" {
         "gradle -version" | Should -ReturnZeroExitCode
 
         $gradleVariableValue = [System.Environment]::GetEnvironmentVariable("GRADLE_HOME")
-        $gradleVariableValue | Should -BeLike "/usr/share/gradle-*"
+        $gradleVariableValue | Should -Be "/opt/runner-provisioning/gradle"
 
         $gradlePath = Join-Path $env:GRADLE_HOME "bin/gradle"
         "`"$GradlePath`" -version" | Should -ReturnZeroExitCode

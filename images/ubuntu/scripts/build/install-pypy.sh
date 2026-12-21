@@ -11,6 +11,7 @@ if [[ $# -gt 1 || (${1:-} != "" && ${1:-} != --live-host) ]]; then
 fi
 [[ ${1:-} != --live-host ]] || live_host=true
 
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 source "$HELPER_SCRIPTS/build-toolcache.sh"
 prepare_build_toolcache "$HELPER_SCRIPTS"
 source "$HELPER_SCRIPTS/install.sh"

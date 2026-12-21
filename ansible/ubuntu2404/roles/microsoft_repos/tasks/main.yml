@@ -34,15 +34,27 @@
   changed_when: apt_sources_result.rc == 0
   when: not (live_host_provisioning | default(false) | bool)
 
+- name: Refresh the live APT cache without changing sources
+  ansible.builtin.command:
+    cmd: "{{ installer_script_folder }}/configure-apt.sh --live-host"
+  environment:
+    HELPER_SCRIPTS: "{{ helper_script_folder }}"
+    DEBIAN_FRONTEND: noninteractive
+  become: true
+  register: live_apt_config_result
+  changed_when: live_apt_config_result.rc == 0
+  when: live_host_provisioning | default(false) | bool
+
 - name: Configure APT settings
   ansible.builtin.command:
-    cmd: "{{ installer_script_folder }}/configure-apt.sh {{ '--live-host' if (live_host_provisioning | default(false) | bool) else '' }}"
+    cmd: "{{ installer_script_folder }}/configure-apt.sh"
   environment:
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     DEBIAN_FRONTEND: noninteractive
   become: true
   register: apt_config_result
   changed_when: apt_config_result.rc == 0
+  when: not (live_host_provisioning | default(false) | bool)
 
 - name: Configure image data
   ansible.builtin.shell: "{{ installer_script_folder }}/configure-image-data.sh"
@@ -54,13 +66,6 @@
   register: image_data_result
   changed_when: image_data_result.rc == 0
 
-- name: Make invoke_tests symlink creation safe in configure-environment.sh
-  ansible.builtin.replace:
-    path: "{{ installer_script_folder }}/configure-environment.sh"
-    regexp: '^(\s*)ln\s+-s\s+(.*/invoke-tests\.sh)\s+/usr/local/bin/invoke_tests\s*$'
-    replace: '\g<1>ln -sf \g<2> /usr/local/bin/invoke_tests'
-  become: true
-
 - name: Configure environment
   ansible.builtin.command:
     cmd: "{{ installer_script_folder }}/configure-environment.sh {{ '--live-host' if (live_host_provisioning | default(false) | bool) else '' }}"
@@ -71,37 +76,6 @@
   become: true
   register: env_config_result
   changed_when: env_config_result.rc == 0
-
-- name: Remove invoke_tests symlink (avoid noexec helper path)
-  ansible.builtin.file:
-    path: /usr/local/bin/invoke_tests
-    state: absent
-  become: true
-  when: not (live_host_provisioning | default(false) | bool)
-
-- name: Install invoke_tests wrapper (executes helper via bash)
-  ansible.builtin.copy:
-    dest: /usr/local/bin/invoke_tests
-    follow: false
-    mode: '0755'
-    content: |
-      #!/usr/bin/env bash
-      set -euo pipefail
-
-      # The runner-images scripts expect invoke_tests to exist.
-      # On some builds, HELPER_SCRIPTS points to a noexec mount (e.g., /imagegeneration),
-      # so executing a symlink into that tree fails with: Permission denied.
-      # Running the helper via bash reads the file (allowed) instead of executing it.
-      helper_dir="${HELPER_SCRIPTS:-/imagegeneration/helpers}"
-      target="${helper_dir%/}/invoke-tests.sh"
-
-      if [[ ! -f "${target}" ]]; then
-        echo "invoke_tests: helper script not found: ${target}" >&2
-        exit 1
-      fi
-
-      exec /bin/bash "${target}" "$@"
-  become: true
 
 - name: Display microsoft_repos completion
   ansible.builtin.debug:

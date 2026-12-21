@@ -8,7 +8,10 @@
 # Ansible also invokes this script explicitly with bash.
 set -e
 
-prefix=/usr/local/bin
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
+installer_stage=$(create_build_toolcache_stage)
+trap 'rm -rf -- "$installer_stage"' EXIT
 
 for real_tool in /usr/bin/apt /usr/bin/apt-get /usr/bin/apt-key; do
     tool=$(basename "$real_tool")
@@ -77,6 +80,6 @@ while :; do
     attempt=$((attempt + 1))
 done
 WRAPPER
-    } > "$prefix/$tool"
-    chmod +x "$prefix/$tool"
+    } > "$installer_stage/$tool"
+    publish_provisioning_binary "$installer_stage/$tool" "$tool"
 done

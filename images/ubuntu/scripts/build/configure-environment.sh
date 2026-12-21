@@ -113,31 +113,17 @@ update-grub
 fi
 
 # Create the test command only in a protected directory.
-validate_opt_directory /usr/local/bin
 validate_build_toolcache_stage "$HELPER_SCRIPTS" "$HELPER_SCRIPTS"
 invoke_tests_target="$HELPER_SCRIPTS/invoke-tests.sh"
-invoke_tests_link=/usr/local/bin/invoke_tests
 if [[ -L "$invoke_tests_target" || ! -f "$invoke_tests_target" ||
       $(stat -c '%u:%h' -- "$invoke_tests_target") != 0:1 ]]; then
     echo "Unexpected test helper: $invoke_tests_target" >&2
     exit 1
 fi
-if [[ -L "$invoke_tests_link" ]]; then
-    if [[ $(stat -c '%u:%h' -- "$invoke_tests_link") != 0:1 ||
-          $(readlink -- "$invoke_tests_link") != "$invoke_tests_target" ]]; then
-        echo "Unexpected test command link: $invoke_tests_link" >&2
-        exit 1
-    fi
-elif [[ -e "$invoke_tests_link" ]]; then
-    echo "Refusing to replace a non-symlink: $invoke_tests_link" >&2
-    exit 1
-fi
-if [[ $(stat -c '%a' -- "$invoke_tests_target") != 755 ]]; then
-    chmod 0755 -- "$invoke_tests_target"
-fi
-if [[ ! -L "$invoke_tests_link" ]]; then
-    ln -sT -- "$invoke_tests_target" "$invoke_tests_link"
-fi
+invoke_tests_stage=$(create_build_toolcache_stage)
+printf '#!/bin/bash\nexec /usr/bin/bash %q "$@"\n' "$invoke_tests_target" > "$invoke_tests_stage/invoke_tests"
+publish_provisioning_binary "$invoke_tests_stage/invoke_tests" invoke_tests
+rm -rf -- "$invoke_tests_stage"
 
 if [[ "$live_host" != true ]]; then
 # Disable motd updates metadata

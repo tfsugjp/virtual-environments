@@ -32,17 +32,33 @@ class PowerShellInstall(unittest.TestCase):
         self.stubs.mkdir()
         self.log = self.root / "calls"
         self.archive = self.root / "powershell.tar.gz"
+        self.payload = self.root / "powershell-payload.tar"
         self.make_archive()
+        with tarfile.open(self.payload, "w") as archive:
+            for name in ("opt/microsoft", "opt/microsoft/powershell", "opt/microsoft/powershell/7"):
+                entry = tarfile.TarInfo(name)
+                entry.type = tarfile.DIRTYPE
+                entry.mode = 0o755
+                archive.addfile(entry)
+            entry = tarfile.TarInfo("opt/microsoft/powershell/7/pwsh")
+            entry.mode = 0o755
+            entry.size = 1
+            archive.addfile(entry, io.BytesIO(b"x"))
 
         script = INSTALLER.read_text(encoding="utf-8")
         for original, replacement in (
             ("pwsh_opt_root=/opt", f"pwsh_opt_root={shlex.quote(str(self.opt))}"),
             ("pwsh_install_dir=/opt/microsoft/powershell/7", f"pwsh_install_dir={shlex.quote(str(self.install))}"),
             ("pwsh_link=/usr/bin/pwsh", f"pwsh_link={shlex.quote(str(self.link))}"),
+            ("local bin=/opt/runner-provisioning/bin link=/opt/runner-provisioning/bin/pwsh",
+             f"local bin={shlex.quote(str(self.root / 'provisioning/bin'))} "
+             f"link={shlex.quote(str(self.root / 'provisioning/bin/pwsh'))}"),
             ('"$EUID" -ne 0', f'"$EUID" -ne {os.geteuid()}'),
             ("export PATH=/usr/sbin:/usr/bin:/sbin:/bin", 'export PATH="$STUBS:/usr/sbin:/usr/bin:/sbin:/bin"'),
             ('"$attributes" != "0 1"', '"$attributes" != "$TEST_UID 1"'),
             ("/usr/bin/python3 -I", f"{shlex.quote(sys.executable)} -I"),
+            ("info.st_uid != 0 or info.st_gid != 0",
+             "info.st_uid != os.getuid() or info.st_gid != os.getgid()"),
         ):
             self.assertGreater(script.count(original), 0)
             script = script.replace(original, replacement)
@@ -51,12 +67,27 @@ class PowerShellInstall(unittest.TestCase):
         self.script.write_text(script, encoding="utf-8")
         self.write("install.sh", """
             get_toolset_value() { echo 7.6; }
-            resolve_github_release_asset_url() { echo download >> "$CALL_LOG"; echo fixture; }
+            resolve_github_release_asset_url() {
+                echo download >> "$CALL_LOG"
+                if [[ "$2" == *".deb"* ]]; then
+                    echo https://github.com/PowerShell/PowerShell/releases/download/v7.6.0/powershell_7.6.0-1.deb_amd64.deb
+                else
+                    echo "https://github.com/PowerShell/PowerShell/releases/download/v7.6.0/powershell-7.6.0-linux-$ARCH.tar.gz"
+                fi
+            }
+            get_github_api_json() {
+                local digest
+                digest=$(sha256sum "$ARCHIVE")
+                digest=${digest%% *}
+                [[ -z "$BAD_DIGEST" ]] || digest=invalid
+                printf '{"assets":[{"browser_download_url":"https://github.com/PowerShell/PowerShell/releases/download/v7.6.0/powershell-7.6.0-linux-%s.tar.gz","digest":"sha256:%s"},{"browser_download_url":"https://github.com/PowerShell/PowerShell/releases/download/v7.6.0/powershell_7.6.0-1.deb_amd64.deb","digest":"sha256:%s"}]}' "$ARCH" "$digest" "$digest"
+            }
             download_with_retry() { cp "$ARCHIVE" "$2"; printf '%s\\n' "$2"; }
         """)
         self.write("os.sh", """
             is_x64() { [[ "$ARCH" == x64 ]]; }
             is_arm64() { [[ "$ARCH" == arm64 ]]; }
+            is_ubuntu24() { [[ "$RELEASE" == 24 ]]; }
             is_ubuntu26() { [[ "$RELEASE" == 26 ]]; }
         """)
         self.write("check-opt-permissions.sh", """
@@ -78,8 +109,18 @@ class PowerShellInstall(unittest.TestCase):
             path = sys.argv[1]
             with open(os.environ["CALL_LOG"], "a") as log:
                 log.write("check " + path + "\\n")
+            if path == "--provisioning-bin":
+                sys.exit(0)
             if os.environ.get("FAIL_CHECK") and path.endswith(os.environ["FAIL_CHECK"]):
                 sys.exit("unsafe tree")
+            parent = os.path.dirname(path)
+            root = os.environ["TEST_ROOT"]
+            while parent.startswith(root + "/"):
+                if os.path.lexists(parent):
+                    info = os.lstat(parent)
+                    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+                        sys.exit("unsafe ancestor: " + parent)
+                parent = os.path.dirname(parent)
             for directory, dirs, files in os.walk(path, followlinks=False):
                 for item in [directory] + [os.path.join(directory, n) for n in dirs + files]:
                     info = os.lstat(item)
@@ -127,6 +168,9 @@ class PowerShellInstall(unittest.TestCase):
                     sys.exit(1)
                 print(os.environ.get("APT_STATUS", "install ok installed") + "\\t" + os.environ["APT_VERSION"], end="")
                 sys.exit(0)
+            if os.environ.get("OWNED_POWERSHELL") and "--search" in sys.argv:
+                print("powershell: " + sys.argv[-1])
+                sys.exit(0)
             sys.exit(0 if os.environ.get("PACKAGE_OWNED") == sys.argv[-1] else 1)
         """)
         self.python("dpkg", """
@@ -137,6 +181,15 @@ class PowerShellInstall(unittest.TestCase):
             right = tuple(map(int, right.split(".")))
             sys.exit(0 if {"gt": left > right, "lt": left < right}[operation] else 1)
         """)
+        self.python("dpkg-deb", """
+            import os, shutil, sys
+            if sys.argv[1] == "--fsys-tarfile":
+                with open(os.environ["PAYLOAD_TAR"], "rb") as source:
+                    shutil.copyfileobj(source, sys.stdout.buffer)
+            else:
+                assert sys.argv[1] == "-f"
+                print({"Package": "powershell", "Architecture": "amd64", "Version": "7.6.0-1.deb"}[sys.argv[3]])
+        """)
         self.write("apt-get", """
             [[ "$DEBIAN_FRONTEND" == noninteractive ]] || exit 1
             echo "apt-get $*" >> "$CALL_LOG"
@@ -146,7 +199,13 @@ class PowerShellInstall(unittest.TestCase):
                     printf '%s\\n' "${APT_SIMULATION:-Inst powershell (7.6.0-1.deb repository)}"
                     exit 0
                 fi
-                printf '7.6.0-1.deb' > "$APT_STATE"
+                version=7.6.0-1.deb
+                for argument in "$@"; do
+                    if [[ "$argument" == powershell=*-*.deb ]]; then
+                        version=${argument#powershell=}
+                    fi
+                done
+                printf '%s' "$version" > "$APT_STATE"
             fi
             mkdir -p "$APT_INSTALL_DIR"
             printf '#!/bin/sh\\nprintf "PowerShell 7.6.0\\\\n"\\n' > "$APT_INSTALL_DIR/pwsh"
@@ -182,6 +241,7 @@ class PowerShellInstall(unittest.TestCase):
             "HELPER_SCRIPTS": str(self.stubs), "STUBS": str(self.stubs),
             "TEST_ROOT": str(self.root), "TEST_PYTHON": sys.executable, "TEST_UID": str(os.getuid()),
             "CALL_LOG": str(self.log), "ARCHIVE": str(self.archive), "ARCH": "x64", "RELEASE": "26",
+            "PAYLOAD_TAR": str(self.payload),
             "APT_INSTALL_DIR": str(self.install), "APT_LINK": str(self.link),
             "APT_STATE": str(self.root / "apt-state"),
             "PATH": str(self.stubs) + os.pathsep + env["PATH"],
@@ -256,6 +316,58 @@ class PowerShellInstall(unittest.TestCase):
         self.assertNotEqual(self.run_installer().returncode, 0)
         self.assertNotIn("download", self.calls())
         self.assertEqual(self.executable.read_text(encoding="utf-8"), "keep")
+
+    def test_live_tar_rebuilds_unsafe_tree_without_running_old_content(self):
+        self.create_install_directory()
+        self.executable.write_text("#!/bin/sh\nprintf 'ran-old\\n' >> \"$CALL_LOG\"\nexit 0\n", encoding="utf-8")
+        self.executable.chmod(0o777)
+        self.install.chmod(0o777)
+        self.install.parent.chmod(0o777)
+        self.install.parent.parent.chmod(0o777)
+        unrelated = self.install.parent.parent / "unrelated"
+        unrelated.write_text("keep", encoding="utf-8")
+        self.assert_success(self.run_installer(args=("--live-host",)))
+        self.assertNotIn("ran-old", self.calls())
+        self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep")
+        for directory in (self.install.parent.parent, self.install.parent, self.install):
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o755)
+        self.assertEqual((self.root / "provisioning/bin/pwsh").readlink(), self.executable)
+
+    def test_live_recovery_rejects_bad_digest_before_changing_permissions(self):
+        self.create_install_directory()
+        self.install.parent.chmod(0o777)
+        self.executable.write_text("keep", encoding="utf-8")
+        result = self.run_installer(args=("--live-host",), BAD_DIGEST="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.install.parent.stat().st_mode & 0o777, 0o777)
+        self.assertEqual(self.executable.read_text(encoding="utf-8"), "keep")
+
+    def test_live_ubuntu24_recovers_unsafe_tree_with_verified_package(self):
+        self.create_install_directory()
+        self.executable.write_text("#!/bin/sh\nprintf 'ran-old\\n' >> \"$CALL_LOG\"\nexit 0\n", encoding="utf-8")
+        self.executable.chmod(0o777)
+        self.install.parent.chmod(0o777)
+        self.install.parent.parent.chmod(0o777)
+        self.link.symlink_to(self.executable)
+        self.assert_success(self.run_installer(args=("--live-host",), RELEASE="24",
+                                               APT_VERSION="7.7.1-1.deb", OWNED_POWERSHELL="1"))
+        self.assertNotIn("ran-old", self.calls())
+        self.assertIn("--allow-downgrades", self.calls())
+        self.assertEqual(self.install.parent.stat().st_mode & 0o777, 0o755)
+        self.assertEqual((self.root / "provisioning/bin/pwsh").readlink(), self.executable)
+        self.assertEqual(list(self.opt.glob(".powershell-recovery.*")), [])
+
+    def test_live_ubuntu24_recovery_rejects_other_package_changes(self):
+        self.create_install_directory()
+        self.install.chmod(0o777)
+        self.executable.write_text("keep", encoding="utf-8")
+        result = self.run_installer(args=("--live-host",), RELEASE="24",
+                                    APT_VERSION="7.7.1-1.deb", OWNED_POWERSHELL="1",
+                                    APT_SIMULATION="Inst libicu (1.0 repository)")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("apt-get install", self.calls())
+        self.assertEqual(self.executable.read_text(encoding="utf-8"), "keep")
+        self.assertEqual(list(self.opt.glob(".powershell-recovery.*")), [])
 
     def test_archive_link_is_rejected_before_publish(self):
         outside = self.root / "outside"
@@ -405,6 +517,41 @@ class PowerShellInstall(unittest.TestCase):
         self.executable.chmod(0o755)
         self.assert_success(self.run_installer(args=("--live-host",), RELEASE="24", APT_VERSION="7.6.12-1.deb"))
         self.assertNotIn("apt-get", self.calls())
+
+    def test_live_ubuntu24_downgrades_only_reviewed_powershell_package(self):
+        simulation = ("Inst powershell [7.7.1-1.deb] (7.6.10-1.deb repository)\n"
+                      "Conf powershell (7.6.10-1.deb repository)")
+        self.assert_success(self.run_installer(args=("--live-host",), RELEASE="24",
+                                               APT_VERSION="7.7.1-1.deb", APT_SIMULATION=simulation))
+        calls = self.calls()
+        self.assertIn("apt-get -s install --no-remove", calls)
+        self.assertIn("--allow-downgrades", calls)
+        self.assertIn("apt-get install -y --no-remove", calls)
+        self.assertIn("powershell=7.6.10-1.deb", calls)
+        self.assertEqual((self.root / "apt-state").read_text(), "7.6.10-1.deb")
+        self.assert_success(self.run_installer(args=("--live-host",), RELEASE="24"))
+        self.assertEqual(
+            [line for line in self.calls().splitlines() if line.startswith("apt-get ")],
+            [line for line in calls.splitlines() if line.startswith("apt-get ")],
+        )
+        self.assertNotIn("download", self.calls())
+
+    def test_live_downgrade_rejects_unapproved_or_unverified_changes(self):
+        cases = (
+            {"APT_VERSION": "7.7.1-1.deb", "APT_STATUS": "hold ok installed"},
+            {"APT_VERSION": "7.8.0-1.deb"},
+            {"APT_VERSION": "7.7.1-1.deb", "RELEASE": "22"},
+            {"APT_VERSION": "7.7.1-1.deb", "APT_SIMULATION": "Conf powershell (7.6.10-1.deb repository)"},
+            {"APT_VERSION": "7.7.1-1.deb", "APT_SIMULATION": "Inst powershell [7.7.1-1.deb] (7.6.10-1.deb repository)\nInst libicu (1.0 repository)"},
+            {"APT_VERSION": "7.7.1-1.deb", "APT_SIMULATION": "Inst powershell [7.7.1-1.deb] (7.7.0-1.deb repository)"},
+        )
+        for settings in cases:
+            with self.subTest(settings=settings):
+                self.log.unlink(missing_ok=True)
+                result = self.run_installer(args=("--live-host",), **{"RELEASE": "24", **settings})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("apt-get install", self.calls())
+                self.assertFalse((self.root / "apt-state").exists())
 
 
 if __name__ == "__main__":

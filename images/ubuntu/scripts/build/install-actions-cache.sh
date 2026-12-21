@@ -10,7 +10,7 @@ if (( EUID != 0 )); then
     exit 1
 fi
 
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
 export PSModulePath=/usr/local/share/powershell/Modules:/usr/share/powershell/Modules:/opt/microsoft/powershell/7/Modules
 export AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache

@@ -18,7 +18,16 @@ if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
     return
 fi
 
+set -e
+live_host=false
+case "$#:${1-}" in
+    0:) ;;
+    1:--live-host) live_host=true ;;
+    *) echo "Usage: $0 [--live-host]" >&2; exit 2 ;;
+esac
+
 # Source the helpers for use with the script
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 source "$HELPER_SCRIPTS/build-toolcache.sh"
 prepare_build_toolcache "$HELPER_SCRIPTS"
 source "$HELPER_SCRIPTS/os.sh"
@@ -26,7 +35,15 @@ source "$HELPER_SCRIPTS/install.sh"
 build_stage=$(create_build_toolcache_stage)
 trap 'rm -rf -- "$build_stage"' EXIT
 
-apt-get install ruby-full
+install_ruby_packages() {
+    if [[ "$live_host" == true ]]; then
+        install_live_apt_packages -- "$@"
+    else
+        apt-get install "$@"
+    fi
+}
+
+install_ruby_packages ruby-full
 
 # Install ruby gems from toolset
 gems_to_install=$(get_toolset_value ".rubygems[] .name")
@@ -38,7 +55,7 @@ if [[ -n "$gems_to_install" ]]; then
 fi
 
 # Install Ruby requirements
-apt-get install libz-dev openssl libssl-dev
+install_ruby_packages libz-dev openssl libssl-dev
 
 echo "Install Ruby from toolset..."
 toolset_versions=$(get_toolset_value '.toolcache[] | select(.name | contains("Ruby")) | .versions[]')

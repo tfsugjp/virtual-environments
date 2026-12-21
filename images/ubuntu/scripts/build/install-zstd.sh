@@ -5,6 +5,14 @@
 ##  Supply chain security: zstd - checksum validation
 ################################################################################
 
+set -e
+live_host=false
+case "$#:${1-}" in
+    0:) ;;
+    1:--live-host) live_host=true ;;
+    *) echo "Usage: $0 [--live-host]" >&2; exit 2 ;;
+esac
+
 # Verify destinations before downloading, building, or installing.
 if [[ "$EUID" -ne 0 ]]; then
     echo "zstd installation requires root." >&2
@@ -13,40 +21,17 @@ fi
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 unset TAR_OPTIONS GZIP MAKEFLAGS MFLAGS MAKEFILES CDPATH
-source "$HELPER_SCRIPTS/check-opt-permissions.sh"
-for directory in / /opt /usr /usr/local /usr/local/bin; do
-    validate_opt_directory "$directory"
-done
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
 source "$HELPER_SCRIPTS/install.sh"
 
-for name in zstd zstdless zstdgrep pzstd; do
-    destination="/usr/local/bin/$name"
-    if [[ -L "$destination" || -e "$destination" ]]; then
-        if [[ -L "$destination" || ! -f "$destination" ]]; then
-            echo "Refusing conflicting zstd destination: $destination" >&2
-            exit 1
-        fi
-        attributes=$(/usr/bin/stat -c '%u %a %h' -- "$destination")
-        read -r owner mode links <<< "$attributes"
-        if [[ "$owner" != 0 || "$links" != 1 || ! "$mode" =~ ^[0-7]+$ ]] || (( (8#$mode & 06022) != 0 )); then
-            echo "Refusing unprotected zstd destination: $destination" >&2
-            exit 1
-        fi
+install_zstd_packages() {
+    if [[ "$live_host" == true ]]; then
+        install_live_apt_packages -- "$@"
+    else
+        apt-get -y install "$@"
     fi
-done
-for name in zstdcat zstdmt unzstd; do
-    destination="/usr/local/bin/$name"
-    if [[ -L "$destination" ]]; then
-        attributes=$(/usr/bin/stat -c '%u %h' -- "$destination")
-        if [[ "$attributes" != "0 1" || "$(readlink -- "$destination")" != /usr/local/bin/zstd ]]; then
-            echo "Refusing conflicting zstd alias: $destination" >&2
-            exit 1
-        fi
-    elif [[ -e "$destination" ]]; then
-        echo "Refusing conflicting zstd alias: $destination" >&2
-        exit 1
-    fi
-done
+}
 
 # Build only in a root-private directory on the protected filesystem.
 installer_stage=$(mktemp -d /opt/.zstd.XXXXXXXX)
@@ -74,7 +59,7 @@ fi
 use_checksum_comparison "$archive_path" "$external_hash"
 
 # Install zstd
-apt-get -y install liblz4-dev
+install_zstd_packages liblz4-dev
 mkdir "$installer_stage/source"
 tar --no-same-owner --no-same-permissions -xzf "$archive_path" -C "$installer_stage/source"
 /usr/bin/python3 -I "$HELPER_SCRIPTS/check-build-toolcache.py" "$installer_stage/source"
@@ -88,15 +73,13 @@ make -C "$source_dir/contrib/pzstd" -j "$(nproc)" all
 make -C "$source_dir" -j "$(nproc)" zstd-release
 
 for copyprocess in zstd zstdless zstdgrep; do
-    install -m 0755 -T -- "$source_dir/programs/$copyprocess" "/usr/local/bin/$copyprocess"
+    publish_provisioning_file "$HELPER_SCRIPTS" "$source_dir/programs/$copyprocess" "$copyprocess"
 done
 
-install -m 0755 -T -- "$source_dir/contrib/pzstd/pzstd" /usr/local/bin/pzstd
+publish_provisioning_file "$HELPER_SCRIPTS" "$source_dir/contrib/pzstd/pzstd" pzstd
 
 for symlink in zstdcat zstdmt unzstd; do
-    if [[ ! -L "/usr/local/bin/$symlink" ]]; then
-        ln -sT -- /usr/local/bin/zstd "/usr/local/bin/$symlink"
-    fi
+    link_provisioning_tool "$PROVISIONING_BIN/zstd" "$symlink"
 done
 
-PATH="$PATH:/usr/local/bin" bash "$HELPER_SCRIPTS/invoke-tests.sh" Tools Zstd
+PATH="$PROVISIONING_BIN:$PATH" bash "$HELPER_SCRIPTS/invoke-tests.sh" Tools Zstd

@@ -53,6 +53,8 @@ PYTHON
 }
 
 # before cleanup
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
 before=$(df / -Pm | awk 'NR==2{print $4}')
 
 # clears out the local repository of retrieved package files
@@ -77,12 +79,11 @@ find /var/log -type f -regex ".*\.[0-9]$" -delete
 find /var/log/ -type f -exec cp /dev/null {} \;
 
 # delete symlink for tests running
-rm -f /usr/local/bin/invoke_tests
+rm -f -- "$PROVISIONING_BIN/invoke_tests"
 
 # remove apt mock
-prefix=/usr/local/bin
 for tool in apt apt-get apt-key;do
-    sudo rm -f $prefix/$tool
+    rm -f -- "$PROVISIONING_BIN/$tool"
 done
 
 # after cleanup

@@ -7,6 +7,18 @@
     state: present
     update_cache: false
   become: true
+  when: not (live_host_provisioning | default(false) | bool)
+
+- name: Install missing vital APT packages on a live host
+  ansible.builtin.shell: |
+    source {{ (helper_script_folder ~ '/install.sh') | quote }}
+    install_live_apt_packages {{ toolset.apt.vital_packages | map('quote') | join(' ') }}
+  args:
+    executable: /bin/bash
+  become: true
+  register: live_vital_apt_result
+  changed_when: "'0 newly installed' not in live_vital_apt_result.stdout"
+  when: not ansible_check_mode and (live_host_provisioning | default(false) | bool)
 
 - name: Install PowerShell
   ansible.builtin.command:

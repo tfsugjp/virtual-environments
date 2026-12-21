@@ -4,6 +4,7 @@
 ##  Desc:  Install Nginx
 ################################################################################
 
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 live_host=false
 case "$#:${1-}" in
     0:) ;;

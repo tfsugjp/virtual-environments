@@ -17,9 +17,18 @@ Describe "Bicep" -Skip:(Test-IsArm64) {
 
 Describe "Rust" {
     BeforeAll {
-        $env:PATH = "/etc/skel/.cargo/bin:/etc/skel/.rustup/bin:$($env:PATH)"
-        $env:RUSTUP_HOME = "/etc/skel/.rustup"
-        $env:CARGO_HOME = "/etc/skel/.cargo"
+        $previousPath = $env:PATH
+        $previousRustupHome = $env:RUSTUP_HOME
+        $previousCargoHome = $env:CARGO_HOME
+        $env:PATH = "/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        $env:RUSTUP_HOME = "/opt/runner-provisioning/rustup"
+        $env:CARGO_HOME = "/opt/runner-provisioning/cargo"
+    }
+
+    AfterAll {
+        $env:PATH = $previousPath
+        $env:RUSTUP_HOME = $previousRustupHome
+        $env:CARGO_HOME = $previousCargoHome
     }
 
     It "Rustup is installed" {
@@ -202,7 +211,7 @@ Describe "Sbt" -Skip:((-not (Test-IsUbuntu22-X64))) {
 
 Describe "Selenium" {
     It "Selenium is installed" {
-        $seleniumPath = Join-Path "/usr/share/java" "selenium-server.jar"
+        $seleniumPath = "/opt/runner-provisioning/bin/selenium-server.jar"
         $seleniumPath | Should -Exist
     }
 }

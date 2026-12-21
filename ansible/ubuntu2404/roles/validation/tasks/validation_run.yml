@@ -56,7 +56,7 @@
 - name: Set the protected validation environment
   ansible.builtin.set_fact:
     _validation_build_environment:
-      PATH: /usr/local/share/vcpkg:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+      PATH: /usr/local/share/vcpkg:/usr/sbin:/usr/bin:/sbin:/bin:/opt/runner-provisioning/bin
       AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
       RUNNER_TOOL_CACHE: "{{ agent_tools_directory }}"
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -282,11 +282,34 @@
 
 - name: Configure the selected runner's runtime environment
   ansible.builtin.include_tasks: runner_runtime_environment.yml
+  vars:
+    _runtime_unit_name: "{{ _runner_service_name }}"
+    _runtime_service_user: gha-runner
   when:
+    - not (live_host_provisioning | default(false) | bool)
     - _runner_service_name | default('') | length > 0
     - _runner_working_directory is defined
     - _runner_environment is defined
     - _runner_environment is not skipped
+
+- name: Discover live runner services
+  ansible.builtin.service_facts:
+  when: live_host_provisioning | default(false) | bool
+
+- name: Configure each live runner's runtime environment
+  ansible.builtin.include_tasks: runner_runtime_environment.yml
+  vars:
+    _runtime_unit_name: "{{ _live_runtime_unit }}"
+    _runtime_service_user: "{{ 'gha-runner' if _live_runtime_unit is match('^actions[.]runner[.]') else 'azpagent' }}"
+  loop: >-
+    {{ ansible_facts.services | default({}) | dict2items | map(attribute='key')
+       | select('match', '^(actions[.]runner|vsts[.]agent)[.][A-Za-z0-9_.:-]+[.]service$')
+       | sort | list }}
+  loop_control:
+    loop_var: _live_runtime_unit
+  when:
+    - not ansible_check_mode
+    - live_host_provisioning | default(false) | bool
 
 - name: Post-build validation
   ansible.builtin.shell: "{{ installer_script_folder }}/post-build-validation.sh"

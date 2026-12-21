@@ -18,6 +18,44 @@ SCRIPTS = (
 
 @unittest.skipUnless(os.name == "posix", "Bash behavior requires a POSIX host")
 class LiveInstallerSafety(unittest.TestCase):
+    def test_system_path_ignores_other_environment_variables(self):
+        script = (BUILD / "configure-system.sh").read_text(encoding="utf-8")
+        extraction = script.split("# Remove quotes around PATH\n", 1)[1].split(
+            "\nreplace_etc_environment_variable", 1
+        )[0].replace("/etc/environment", '"$TEST_ENVIRONMENT"')
+        with tempfile.TemporaryDirectory() as temp:
+            environment = Path(temp) / "environment"
+            environment.write_text('PYTHONPATH="/wrong"\nPATH="/usr/bin:/bin"\n', encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-e", "-c", extraction + '\nprintf "%s" "$ENVPATH"'],
+                env=dict(os.environ, TEST_ENVIRONMENT=str(environment)),
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "/usr/bin:/bin")
+
+    def test_live_dpkg_preserves_global_configuration(self):
+        script = (BUILD / "configure-dpkg.sh").read_text(encoding="utf-8")
+        guard = script.index('if [[ $live_host == true ]]')
+        end = script.index("  exit 0", guard)
+        self.assertLess(end, script.index("set_etc_environment_variable"))
+        live = script[guard:end]
+        self.assertIn("install_live_apt_packages --", live)
+        self.assertIn("use_checksum_comparison", live)
+        self.assertIn("validate_download_path /opt directory", live)
+        for forbidden in ("/etc/apt/", "set_etc_environment_variable", "sudo apt-get"):
+            self.assertNotIn(forbidden, live)
+
+    def test_live_container_install_preserves_network_and_configuration(self):
+        script = (BUILD / "install-container-tools.sh").read_text(encoding="utf-8")
+        guard = script.index('source "$HELPER_SCRIPTS/install.sh"')
+        end = script.index("    exit 0", guard)
+        live = script[guard:end]
+        self.assertIn("update_live_apt_cache", live)
+        self.assertIn("install_live_apt_packages --", live)
+        for forbidden in ("/etc/", "apparmor_parser", "network reload", "apt-get install"):
+            self.assertNotIn(forbidden, live)
+
     def test_invalid_arguments_fail_before_any_changes(self):
         for name in SCRIPTS:
             with self.subTest(script=name):
@@ -62,7 +100,7 @@ class LiveInstallerSafety(unittest.TestCase):
                 path.chmod(0o755)
             log = root / "calls"
             env = dict(os.environ, HELPER_SCRIPTS=str(helpers), CALL_LOG=str(log),
-                       REAL_INSTALL_HELPER=str(INSTALL_HELPER))
+                       REAL_INSTALL_HELPER=str(INSTALL_HELPER), TEST_BIN=str(bin_dir))
             env["PATH"] = str(bin_dir) + os.pathsep + os.environ["PATH"]
             expected = {
                 "install-mysql.sh": "mysql-server",
@@ -75,8 +113,17 @@ class LiveInstallerSafety(unittest.TestCase):
             for name, package in expected.items():
                 with self.subTest(script=name):
                     log.write_text("")
+                    # Some installers reset PATH for privileged execution. Run a
+                    # disposable copy with the test stubs still first on PATH.
+                    script = (BUILD / name).read_text(encoding="utf-8")
+                    script = script.replace(
+                        "export PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+                        'export PATH="$TEST_BIN:/usr/sbin:/usr/bin:/sbin:/bin"',
+                    )
+                    copy = root / name
+                    copy.write_text(script, encoding="utf-8")
                     result = subprocess.run(
-                        ["bash", str(BUILD / name), "--live-host"], env=env,
+                        ["bash", str(copy), "--live-host"], env=env,
                         capture_output=True, text=True, check=False,
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)

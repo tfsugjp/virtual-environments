@@ -454,19 +454,19 @@ fi
 chmod 755 -- "$IMAGE_FOLDER"
 
 # Remove quotes around PATH
-ENVPATH=$(grep 'PATH=' /etc/environment | head -n 1 | sed -z 's/^PATH=*//')
+ENVPATH=$(grep '^PATH=' /etc/environment | head -n 1 | sed -z 's/^PATH=*//')
 ENVPATH=${ENVPATH#"\""}
 ENVPATH=${ENVPATH%"\""}
 replace_etc_environment_variable "PATH" "${ENVPATH}"
 echo "Updated PATH in /etc/environment."
 
 # The local Node installation was validated above. Discard inherited settings.
-node_path=/usr/sbin:/usr/bin:/sbin:/bin
-if [[ -x /usr/local/bin/yarn ]]; then
-    env -i HOME=/root PATH="$node_path" /usr/local/bin/node /usr/local/bin/yarn --cwd / cache clean
+node_path="/usr/sbin:/usr/bin:/sbin:/bin:$PROVISIONING_BIN"
+if [[ -x "$PROVISIONING_BIN/yarn" ]]; then
+    env -i HOME=/root PATH="$node_path" "$PROVISIONING_BIN/node" "$PROVISIONING_BIN/yarn" --cwd / cache clean
 fi
-if [[ -x /usr/local/bin/npm ]]; then
-    env -i HOME=/root PATH="$node_path" /usr/local/bin/node /usr/local/bin/npm --prefix / cache clean --force
+if [[ -x "$PROVISIONING_BIN/npm" ]]; then
+    env -i HOME=/root PATH="$node_path" "$PROVISIONING_BIN/node" "$PROVISIONING_BIN/npm" --prefix / cache clean --force
 fi
 
 if is_ubuntu24; then

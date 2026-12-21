@@ -5,16 +5,33 @@
 ################################################################################
 
 # Source the helpers for use with the script
+live_host=false
+if [[ $# -gt 1 || (${1:-} != "" && ${1:-} != --live-host) ]]; then
+    echo "Usage: $0 [--live-host]" >&2
+    exit 2
+fi
+if [[ ${1:-} == --live-host ]]; then
+    live_host=true
+    export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+fi
 source $HELPER_SCRIPTS/install.sh
 source $HELPER_SCRIPTS/os.sh
+
+install_compiler_packages() {
+    if [[ "$live_host" == true ]]; then
+        install_live_apt_packages -- "$@"
+    else
+        apt-get install "$@"
+    fi
+}
 
 install_clang() {
     local version=$1
 
     echo "Installing clang-$version..."
-    apt-get install "clang-$version" "lldb-$version" "lld-$version" "clang-format-$version" "clang-tidy-$version"
+    install_compiler_packages "clang-$version" "lldb-$version" "lld-$version" "clang-format-$version" "clang-tidy-$version"
     if is_ubuntu22_arm64 || is_ubuntu24_arm64; then
-        apt-get install "llvm-$version"
+        install_compiler_packages "llvm-$version"
     fi
 }
 

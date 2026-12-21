@@ -19,14 +19,26 @@ install_live_apt_packages() (
         -o Acquire::AllowDowngradeToInsecureRepositories=false
         -o APT::Get::AllowUnauthenticated=false
     )
-    local option package plan line
+    local option package plan line source_file
 
     if [[ ${1-} == -o ]]; then
         while [[ ${1-} == -o && $# -ge 2 ]]; do
             option=$2
             case "$option" in
                 APT::Install-Recommends=false|Dir::Etc::sourceparts=/etc/apt/sources.list.d) ;;
-                Dir::Etc::sourcelist=/var/tmp/runner-pgdg.*/pgdg.list) ;;
+                Dir::Etc::sourcelist=*)
+                    source_file=${option#*=}
+                    if [[ ! $source_file =~ ^/var/tmp/runner-pgdg\.[A-Za-z0-9]{8}/pgdg\.list$ &&
+                          ! $source_file =~ ^/var/tmp/runner-cran\.[A-Za-z0-9]{8}/cran\.list$ &&
+                          ! $source_file =~ ^/var/tmp/runner-sqlpackage\.[A-Za-z0-9]{8}/focal\.list$ ]]; then
+                        echo "Unsupported live APT source: $source_file" >&2
+                        return 2
+                    fi
+                    [[ -f $source_file && ! -L $source_file ]] && validate_download_path "$source_file" file || {
+                        echo "Unsafe live APT source: $source_file" >&2
+                        return 1
+                    }
+                    ;;
                 *) echo "Unsupported live APT option: $option" >&2; return 2 ;;
             esac
             apt_options+=(-o "$option")
@@ -44,7 +56,7 @@ install_live_apt_packages() (
                 echo "Unsafe local APT package: $package" >&2
                 return 1
             }
-        elif [[ ! $package =~ ^[a-z0-9][a-z0-9.+-]*(:[a-z0-9][a-z0-9-]*)?$ ]]; then
+        elif [[ ! $package =~ ^[a-z0-9][a-z0-9.+-]*(:[a-z0-9][a-z0-9-]*)?(=[0-9][A-Za-z0-9.+:~_-]*)?$ ]]; then
             echo "Invalid live APT package: $package" >&2
             return 2
         fi

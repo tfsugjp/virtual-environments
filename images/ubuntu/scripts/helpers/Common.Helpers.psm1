@@ -33,7 +33,7 @@ function Get-CommandResult {
     )
 
     # Bash trick to suppress and show error output because some commands write to stderr (for example, "python --version")
-    $stdout = & bash -c "$Command 2>&1"
+    $stdout = & /usr/bin/bash -c "$Command 2>&1"
     $exitCode = $LASTEXITCODE
 
     if ($ValidateExitCode) {

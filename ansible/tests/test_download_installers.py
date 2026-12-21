@@ -28,23 +28,33 @@ class DownloadInstallerBoundaries(unittest.TestCase):
     def test_aws_checks_existing_installations_before_updates(self):
         script = (BUILD / "install-aws-tools.sh").read_text()
         execute = script.index('"$installer_stage/cli/aws/install"')
-        for prefix in ("/usr/local/aws-cli", "/usr/local/aws-sam-cli"):
-            check = f'check-build-toolcache.py" {prefix}'
+        for variable in ("aws_root", "sam_root"):
+            check = f'validate_build_toolcache_stage "$HELPER_SCRIPTS" "${variable}"'
             self.assertLess(script.index(check), execute)
+        self.assertIn('aws_root="$PROVISIONING_PREFIX/aws-cli"', script)
+        self.assertIn('sam_root="$PROVISIONING_PREFIX/aws-sam-cli"', script)
+        self.assertIn('validate_aws_link "$PROVISIONING_BIN/aws" "$aws_root"', script)
+        self.assertIn('validate_aws_link "$PROVISIONING_BIN/sam" "$sam_root"', script)
         self.assertIn('cli_update=(--update)', script)
         self.assertIn('sam_update=(--update)', script)
 
     def test_miniconda_validates_and_reuses_only_complete_installations(self):
         script = (BUILD / "install-miniconda.sh").read_text()
-        verify = script.index('check-build-toolcache.py" "$CONDA"')
-        existing = script.index('if [[ -e "$CONDA" ]]')
-        stage = script.index('installer_stage=$(mktemp -d /opt/.miniconda.')
-        download = script.index('curl -fsSL')
-        execute = script.index('bash "$installer_stage/miniconda.sh"')
+        verify = script.index('validate_build_toolcache_stage "$HELPER_SCRIPTS" "$CONDA"')
+        existing = script.index('if [[ ! -d "$CONDA" ]]')
+        stage = script.index('installer_stage=$(create_build_toolcache_stage)')
+        download = script.index('installer=$(download_with_retry')
+        execute = script.index('/usr/bin/bash "$installer"')
+        recheck = script.index('validate_build_toolcache_stage "$HELPER_SCRIPTS" "$CONDA"', execute)
+        link = script.index('link_provisioning_tool', recheck)
         self.assertLess(verify, existing)
         self.assertLess(existing, stage)
         self.assertLess(stage, download)
         self.assertLess(download, execute)
+        self.assertLess(execute, recheck)
+        self.assertLess(recheck, link)
+        self.assertIn('CONDA="$PROVISIONING_PREFIX/miniconda"', script)
+        self.assertIn('"$installer_stage/miniconda.sh"', script)
         self.assertIn('trap \'rm -rf -- "$installer_stage"\' EXIT', script)
         self.assertNotIn(' -o miniconda.sh', script)
 

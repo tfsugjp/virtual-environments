@@ -32,6 +32,16 @@ class AzCopyZstdInstallers(unittest.TestCase):
         (self.stubs / "os.sh").write_text(
             'is_x64() { return 0; }\nis_arm64() { return 1; }\n', encoding="utf-8"
         )
+        (self.stubs / "build-toolcache.sh").write_text(textwrap.dedent("""
+            prepare_build_toolcache() {
+                export PROVISIONING_PREFIX="$TEST_OPT/runner-provisioning"
+                export PROVISIONING_BIN="$TEST_BIN"
+                if [[ -L "$PROVISIONING_BIN/zstd" ]]; then
+                    echo "Refusing conflicting provisioning destination" >&2
+                    return 1
+                fi
+            }
+        """), encoding="utf-8")
         (self.stubs / "install.sh").write_text(textwrap.dedent("""
             get_github_api_json() { echo '{"tag_name":"v1.5.7"}'; }
             download_with_retry() {
@@ -56,6 +66,7 @@ class AzCopyZstdInstallers(unittest.TestCase):
         copy.write_text(script, encoding="utf-8")
         env = os.environ.copy()
         env.update(HELPER_SCRIPTS=str(self.stubs), TEST_STUBS=str(self.stubs),
+                   TEST_OPT=str(self.opt), TEST_BIN=str(self.bin),
                    CALL_LOG=str(self.log), TEST_TAG=tag)
         return subprocess.run(["bash", "-e", str(copy)], env=env, text=True,
                               capture_output=True, timeout=15, check=False)
@@ -92,7 +103,8 @@ class AzCopyZstdInstallers(unittest.TestCase):
         self.assertEqual(list(self.opt.glob(".zstd.*")), [])
 
     def test_extracted_sources_are_checked_before_use(self):
-        for name, use in (("azcopy", 'install -m 0755'), ("zstd", 'make -C "$source_dir')):
+        for name, use in (("azcopy", 'publish_provisioning_binary "$installer_stage/payload/azcopy"'),
+                          ("zstd", 'make -C "$source_dir')):
             with self.subTest(name=name):
                 script = (BUILD / f"install-{name}.sh").read_text(encoding="utf-8")
                 self.assertLess(script.index("check-build-toolcache.py"), script.index(use))

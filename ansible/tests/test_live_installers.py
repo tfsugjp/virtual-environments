@@ -26,8 +26,16 @@ class LiveInstallerTests(unittest.TestCase):
             with self.subTest(name=name):
                 script = (BUILD / f"install-{name}.sh").read_text(encoding="utf-8")
                 self.assertIn("--live-host", script)
+        for name in ("swift", "microsoft-edge", "google-chrome"):
+            with self.subTest(temporary_apt_source=name):
+                script = (BUILD / f"install-{name}.sh").read_text(encoding="utf-8")
                 self.assertIn("prepare_live_apt_sources", script)
                 self.assertIn("live-apt-sources.sh", script)
+        for name in ("java-tools", "azure-cli", "kubernetes-tools"):
+            with self.subTest(protected_prefix=name):
+                script = (BUILD / f"install-{name}.sh").read_text(encoding="utf-8")
+                self.assertIn('prepare_build_toolcache "$HELPER_SCRIPTS"', script)
+                self.assertIn("$PROVISIONING_", script)
 
     def test_temporary_sources_do_not_replace_host_sources(self):
         helper = (HELPERS / "live-apt-sources.sh").read_text(encoding="utf-8")
@@ -39,18 +47,23 @@ class LiveInstallerTests(unittest.TestCase):
         self.assertNotIn("> /usr/share/keyrings/", helper)
 
     def test_live_package_installs_use_protected_installer(self):
-        for name in (
-            "microsoft-edge",
-            "google-chrome",
-            "java-tools",
-            "azure-cli",
-            "kubernetes-tools",
-        ):
+        for name in ("google-chrome", "azure-cli"):
             with self.subTest(name=name):
                 script = (BUILD / f"install-{name}.sh").read_text(encoding="utf-8")
                 self.assertIn("install_live_apt_packages", script)
-                if name != "google-chrome":
-                    self.assertIn("apt-get update", script)
+        for name in ("google-chrome", "microsoft-edge"):
+            with self.subTest(signed_package=name):
+                script = (BUILD / f"install-{name}.sh").read_text(encoding="utf-8")
+                self.assertIn("update_live_apt_cache", script)
+                self.assertIn("apt-get download", script)
+                self.assertIn("apt-get -s --no-upgrade --no-remove satisfy", script)
+                self.assertIn("apt-get -y --no-upgrade --no-remove satisfy", script)
+                self.assertIn('publish_provisioning_tree "$HELPER_SCRIPTS"', script)
+        for name in ("java-tools", "kubernetes-tools"):
+            with self.subTest(vendor_archives=name):
+                script = (BUILD / f"install-{name}.sh").read_text(encoding="utf-8")
+                self.assertIn("use_checksum_comparison", script)
+                self.assertNotIn("apt-get install", script)
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires Bash on Linux")
     def test_binary_publication_refuses_existing_or_linked_destinations(self):
@@ -61,6 +74,7 @@ class LiveInstallerTests(unittest.TestCase):
             source.write_bytes(b"verified binary")
             command = (
                 'source "$1/install.sh"; source "$1/live-apt-sources.sh"; '
+                'validate_download_path() { [[ ! -L "$1" ]]; }; '
                 'install_live_tool_binary "$2" "$3"'
             )
 

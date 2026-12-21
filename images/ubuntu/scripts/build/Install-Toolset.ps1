@@ -5,14 +5,12 @@
 ################################################################################
 
 $ErrorActionPreference = "Stop"
+$PSModuleAutoLoadingPreference = 'None'
+. "$PSScriptRoot/Initialize-ProvisioningEnvironment.ps1"
 
 # Provisioning must never use the runner-writable cache, even if inherited.
 $env:AGENT_TOOLSDIRECTORY = "/opt/hostedtoolcache"
 $env:RUNNER_TOOL_CACHE = $env:AGENT_TOOLSDIRECTORY
-$env:PATH = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin"
-$env:HOME = "/root"
-$PSModuleAutoLoadingPreference = 'None'
-$env:PSModulePath = "$PSHOME/Modules"
 
 function Assert-ProtectedModuleTree {
     param([Parameter(Mandatory)] [string]$Path)

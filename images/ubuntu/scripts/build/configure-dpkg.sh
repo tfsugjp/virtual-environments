@@ -4,9 +4,37 @@
 ##  Desc:  Configure dpkg
 ################################################################################
 
-# Source the helpers for use with the script
-source $HELPER_SCRIPTS/etc-environment.sh
-source $HELPER_SCRIPTS/os.sh
+live_host=false
+case "$#:${1-}" in
+  0:) ;;
+  1:--live-host) live_host=true ;;
+  *) echo "Usage: $0 [--live-host]" >&2; exit 2 ;;
+esac
+
+source "$HELPER_SCRIPTS/os.sh"
+if [[ $live_host == true ]]; then
+  export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+  source "$HELPER_SCRIPTS/install.sh"
+  # Leave host-wide APT and dpkg options unchanged.
+  if is_ubuntu24 && [[ $(dpkg-query -W -f='${Status}' libicu70 2>/dev/null || true) != 'install ok installed' ]]; then
+    is_x64 || { echo "No pinned libicu70 package for this architecture" >&2; exit 1; }
+    validate_download_path /opt directory
+    installer_stage=$(mktemp -d /opt/.libicu70.XXXXXXXX)
+    trap 'rm -rf -- "$installer_stage"' EXIT
+    package=$(download_with_retry https://archive.ubuntu.com/ubuntu/pool/main/i/icu/libicu70_70.1-2_amd64.deb \
+      "$installer_stage/libicu70_70.1-2_amd64.deb")
+    # SHA256 published by Ubuntu for the Jammy amd64 package.
+    expected=58a154f6307289813da2276f900498ef536ae7c0522d2cf31a3c3c5cf62dfd9a
+    use_checksum_comparison "$package" "$expected" 256
+    # Allow APT's unprivileged verifier to read the verified package.
+    chmod 0755 "$installer_stage"
+    install_live_apt_packages -- "$package"
+  fi
+  exit 0
+fi
+
+# Source the helpers for use with the image build.
+source "$HELPER_SCRIPTS/etc-environment.sh"
 # This is the anti-frontend. It never interacts with you  at  all,
 # and  makes  the  default  answers  be used for all questions. It
 # might mail error messages to root, but that's it;  otherwise  it

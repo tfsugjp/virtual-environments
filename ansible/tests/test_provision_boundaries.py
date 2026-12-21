@@ -1,5 +1,7 @@
 """Check provisioning order and privilege boundaries for Ubuntu builds."""
 
+import ast
+import re
 import unittest
 from pathlib import Path
 
@@ -12,6 +14,39 @@ TEMPLATES = ROOT / "images/ubuntu/templates"
 
 
 class ProvisionBoundaries(unittest.TestCase):
+    def test_live_installer_flags_are_scoped_to_supported_scripts(self):
+        tasks = yaml.safe_load((ROLES / "development_tools/tasks/main.yml").read_text())
+        by_name = {task["name"]: task for task in tasks}
+        required = {
+            "batch 1 - Cloud & Container": {"install-azure-cli.sh", "install-container-tools.sh",
+                                           "install-kubernetes-tools.sh"},
+            "batch 2 - Compilers": {"install-clang.sh", "install-swift.sh", "install-gcc-compilers.sh",
+                                    "install-gfortran.sh"},
+            "batch 3 - Languages - Part 1": {"install-java-tools.sh", "install-rust.sh", "install-php.sh"},
+            "batch 4 - Languages - Part 2": {"install-nvm.sh", "install-python.sh", "install-pypy.sh"},
+            "batch 6 - Web & Browsers": {"install-apache.sh", "install-nginx.sh", "install-google-chrome.sh",
+                                        "install-microsoft-edge.sh"},
+            "batch 8 - Misc Tools": {"install-git.sh", "install-git-lfs.sh", "install-github-cli.sh",
+                                     "install-dotnetcore-sdk.sh", "install-zstd.sh", "configure-dpkg.sh"},
+        }
+        for batch, expected in required.items():
+            with self.subTest(batch=batch):
+                task = by_name["Install development tools (" + batch + ")"]
+                command = task["ansible.builtin.shell"]
+                self.assertIn("live_host_provisioning | default(false) | bool", command)
+                self.assertIn("'--live-host'", command)
+                match = re.search(r"\(item \| basename\) in (\[[^\]]+\])", command)
+                self.assertIsNotNone(match)
+                flagged = set(ast.literal_eval(match[1]))
+                installed = {item.rsplit('/', 1)[-1] for item in task["loop"]}
+                self.assertTrue(expected <= flagged <= installed)
+
+        ruby = by_name["Install Ruby (runner-images script)"]["ansible.builtin.shell"]
+        self.assertIn("install-ruby.sh", ruby)
+        self.assertIn("'--live-host' if (live_host_provisioning | default(false) | bool)", ruby)
+        databases = by_name["Install development tools (batch 5 - Databases)"]["ansible.builtin.shell"]
+        self.assertIn("'--live-host' if (live_host_provisioning | default(false) | bool)", databases)
+
     def test_packer_stages_uploads_before_privileged_execution(self):
         for release in ("24_04", "24_04-arm64", "26_04", "26_04-arm64"):
             with self.subTest(release=release):
@@ -37,8 +72,9 @@ class ProvisionBoundaries(unittest.TestCase):
                 self.assertIn('source      = "${path.root}/../scripts/build/"', template)
                 self.assertIn("AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache "
                               "RUNNER_TOOL_CACHE=/opt/hostedtoolcache", template)
-                self.assertIn("export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin", template)
-                self.assertIn("execute_command = \"/usr/bin/sudo /usr/bin/bash '{{ .Path }}'\"", template)
+                self.assertIn("export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin", template)
+                self.assertNotIn("/usr/local/sbin:/usr/local/bin", template)
+                self.assertIn("/usr/bin/sudo /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/bash", template)
 
     def test_ruby_install_uses_private_staging(self):
         tasks = yaml.safe_load((ROLES / "development_tools/tasks/ruby_install_one.yml").read_text())
@@ -77,6 +113,9 @@ class ProvisionBoundaries(unittest.TestCase):
         self.assertEqual(environment["VCPKG_ROOT"], "/usr/local/share/vcpkg")
         self.assertEqual(environment["GIT_CONFIG_VALUE_0"], environment["VCPKG_ROOT"])
         self.assertIn("/usr/local/share/vcpkg:", environment["PATH"])
+        self.assertIn("/opt/runner-provisioning/bin", environment["PATH"].split(":"))
+        self.assertNotIn("/usr/local/bin", environment["PATH"].split(":"))
+        self.assertNotIn("/usr/local/sbin", environment["PATH"].split(":"))
         for name in ("Generate software report", "Run all tests",
                      "Configure system settings", "Post-build validation"):
             task = by_name.get(name)
@@ -93,7 +132,9 @@ class ProvisionBoundaries(unittest.TestCase):
                 self.assertIn('"VCPKG_ROOT=/usr/local/share/vcpkg"', report)
                 self.assertIn('"GIT_CONFIG_VALUE_0=/usr/local/share/vcpkg"', report)
                 self.assertIn("unset ANDROID_NDK", report)
-                self.assertIn("--local-bin", template[:template.index("mkdir -m 0700")])
+                self.assertIn("--provisioning-bin", template[:template.index("mkdir -m 0700")])
+                self.assertIn("/opt/runner-provisioning/bin", report)
+                self.assertNotIn("/usr/local/bin", report)
 
     def test_runner_runtime_environment_is_allowlisted_and_unprivileged(self):
         validation = yaml.safe_load((ROLES / "validation/tasks/validation_run.yml").read_text())
@@ -103,9 +144,45 @@ class ProvisionBoundaries(unittest.TestCase):
         tasks = yaml.safe_load((ROLES / "validation/tasks/runner_runtime_environment.yml").read_text())
         by_name = {task["name"]: task for task in tasks}
         self.assertTrue(by_name["Read system environment without logging secrets"]["no_log"])
-        self.assertEqual(by_name["Read existing runner environment without logging secrets"]["become_user"], "gha-runner")
+        self.assertEqual(by_name["Read existing runner environment without logging secrets"]["become_user"], "{{ _runtime_service_user }}")
         update = by_name["Set managed runtime settings in the runner environment"]
-        self.assertEqual(update["become_user"], "gha-runner")
+        self.assertEqual(update["become_user"], "{{ _runtime_service_user }}")
         self.assertTrue(update["no_log"])
         self.assertEqual(update["notify"], "Restart GitHub Actions runner after toolcache changes")
         self.assertIn("Validate previously managed runner environment values", by_name)
+        path_update = by_name["Prepend the protected provisioning tools to the runner PATH"]
+        self.assertEqual(path_update["become_user"], "{{ _runtime_service_user }}")
+        self.assertTrue(path_update["no_log"])
+        self.assertIn("_runtime_effective_path", path_update["ansible.builtin.lineinfile"]["line"])
+        self.assertIn("reject('equalto', '/opt/runner-provisioning/bin')",
+                      str(by_name["Record the updated runner PATH"]))
+        self.assertIn("_runtime_runner_paths", str(by_name["Preserve the existing runner PATH or inherit the system PATH"]))
+        self.assertIn("_runtime_service_path", str(by_name["Preserve the existing runner PATH or inherit the system PATH"]))
+        self.assertEqual(by_name["Read the runner service PATH file without logging it"]["become_user"], "{{ _runtime_service_user }}")
+        path_file = by_name["Keep the runner service PATH file consistent"]
+        self.assertTrue(path_file["no_log"])
+        self.assertEqual(path_file["become_user"], "{{ _runtime_service_user }}")
+        self.assertIn("_runtime_effective_path", path_file["ansible.builtin.copy"]["content"])
+        self.assertIn("/opt/runner-actionarchivecache/[0-9a-f]{64}",
+                      str(by_name["Validate vcpkg and action cache runtime settings"]))
+        self.assertNotIn("_runtime_canonical_tools", str(tasks))
+        live = next(t for t in validation if t["name"] == "Configure each live runner's runtime environment")
+        self.assertIn("actions[.]runner|vsts[.]agent", live["loop"])
+        self.assertIn("azpagent", live["vars"]["_runtime_service_user"])
+
+    def test_live_apt_tasks_use_the_guarded_installer(self):
+        for file, name in (
+            ("powershell/tasks/main.yml", "Install missing vital APT packages on a live host"),
+            ("development_tools/tasks/main.yml", "Ensure python-is-python3 on a live host"),
+            ("development_tools/tasks/main.yml", "Install missing common APT packages on a live host"),
+        ):
+            with self.subTest(task=name):
+                tasks = yaml.safe_load((ROLES / file).read_text())
+                task = next(t for t in tasks if t["name"] == name)
+                self.assertIn("install_live_apt_packages", task["ansible.builtin.shell"])
+                self.assertIn("/install.sh", task["ansible.builtin.shell"])
+                self.assertIn("live_host_provisioning", task["when"])
+                self.assertEqual(task["args"]["executable"], "/bin/bash")
+        toolset = yaml.safe_load((ROLES / "toolset_configuration/tasks/main.yml").read_text())
+        configure = next(t for t in toolset if t["name"] == "Configure toolset")
+        self.assertIn("live_host_provisioning", configure["environment"]["LIVE_HOST_PROVISIONING"])

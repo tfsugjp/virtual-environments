@@ -216,6 +216,14 @@ validate_opt_directory "$2"
         for field in ("isdir", "islnk", "uid", "wgrp", "woth"):
             self.assertIn("_system_opt.stat." + field, preflight[require:])
         self.assertIn("ansible.builtin.assert:", preflight[require:])
+        verify_bin = preflight.index("--provisioning-bin")
+        create_bin = preflight.index("- name: Create protected provisioning directories")
+        use_path = preflight.index("_protected_path:")
+        self.assertLess(verify_bin, create_bin)
+        self.assertLess(create_bin, use_path)
+        self.assertIn("/opt/runner-provisioning/bin", preflight[create_bin:use_path])
+        self.assertIn("/opt/runner-provisioning/bin", preflight[use_path:])
+        self.assertNotIn("/usr/local/bin", preflight[use_path:])
         self.assertLess(base.index("import_tasks: require_protected_opt.yml"),
                         base.index("- name: Create required directories"))
         for release, relative in (
@@ -309,11 +317,11 @@ ensure_needrestart_setting "$1"
                     blocks = path.read_text().split('provisioner "')
                     self.assertTrue(blocks[1].startswith('shell"'))
                     self.assertIn("scripts/helpers/check-opt-permissions.sh", blocks[1])
-                    self.assertIn("sudo /usr/bin/bash", blocks[1])
+                    self.assertIn("sudo /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/bash", blocks[1])
                     self.assertNotIn("inline", blocks[1])
                     self.assertTrue(blocks[2].startswith('shell"'))
                     self.assertIn("scripts/helpers/check-build-toolcache.py", blocks[2])
-                    self.assertIn("--local-bin", blocks[2])
+                    self.assertIn("--provisioning-bin", blocks[2])
                     self.assertTrue(blocks[3].startswith('shell"'))
                     self.assertIn("scripts/helpers/check-build-toolcache.py", blocks[3])
                     self.assertIn("/opt/hostedtoolcache", blocks[3])

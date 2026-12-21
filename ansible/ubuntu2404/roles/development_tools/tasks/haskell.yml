@@ -257,10 +257,12 @@
     msg: "Could not find 'stack' binary inside extracted archive {{ stack_asset.name }}"
   when: _stack_find.files | length == 0
 
-- name: Install stack to /usr/local/bin
+- name: Install stack to the protected provisioning directory
   ansible.builtin.copy:
     src: "{{ (_stack_find.files | sort(attribute='path') | last).path }}"
-    dest: /usr/local/bin/stack
+    dest: /opt/runner-provisioning/bin/stack
+    owner: root
+    group: root
     mode: '0755'
     remote_src: true
   become: true

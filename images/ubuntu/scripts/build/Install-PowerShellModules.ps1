@@ -4,6 +4,7 @@
 ################################################################################
 
 $ErrorActionPreference = "Stop"
+. "$PSScriptRoot/Initialize-ProvisioningEnvironment.ps1"
 $ProgressPreference = "SilentlyContinue"
 
 function Assert-ProtectedModuleTree {
@@ -17,6 +18,7 @@ function Assert-ProtectedModuleTree {
 Assert-ProtectedModuleTree -Path "$PSHOME/Modules"
 Assert-ProtectedModuleTree -Path '/usr/local/share/powershell/Modules'
 $env:PSModulePath = "/usr/local/share/powershell/Modules:$PSHOME/Modules"
+$PSModuleAutoLoadingPreference = 'All'
 Import-Module "$env:HELPER_SCRIPTS/../tests/Helpers.psm1"
 
 function Install-RequiredSystemModule {

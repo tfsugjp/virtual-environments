@@ -28,9 +28,7 @@ validate_system_directories() {
         validate_opt_directory /usr/share &&
         validate_opt_directory /usr/bin &&
         validate_opt_directory /usr/sbin &&
-        validate_opt_directory /usr/local &&
-        validate_opt_directory /usr/local/bin &&
-        validate_opt_directory /usr/local/sbin
+        validate_opt_directory /usr/local
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

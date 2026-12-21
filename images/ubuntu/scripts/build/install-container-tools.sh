@@ -5,7 +5,29 @@
 ################################################################################
 
 # Source the helpers for use with the script
-source $HELPER_SCRIPTS/os.sh
+live_host=false
+case "$#:${1-}" in
+    0:) ;;
+    1:--live-host) live_host=true ;;
+    *) echo "Usage: $0 [--live-host]" >&2; exit 2 ;;
+esac
+if [[ $live_host == true ]]; then
+    export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+fi
+source "$HELPER_SCRIPTS/os.sh"
+
+if [[ $live_host == true ]]; then
+    source "$HELPER_SCRIPTS/install.sh"
+    # Preserve existing container and AppArmor configuration and networks.
+    update_live_apt_cache
+    if is_ubuntu22; then
+        install_live_apt_packages -- podman=3.4.4+ds1-1ubuntu1 buildah skopeo
+    else
+        install_live_apt_packages -- podman buildah skopeo
+    fi
+    invoke_tests "Tools" "Containers"
+    exit 0
+fi
 
 # Pin podman due to https://github.com/actions/runner-images/issues/7753
 #                   https://bugs.launchpad.net/ubuntu/+source/libpod/+bug/2024394

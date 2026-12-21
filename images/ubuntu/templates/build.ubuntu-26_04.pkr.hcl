@@ -3,12 +3,12 @@ build {
   name    = "ubuntu-26_04"
 
   provisioner "shell" {
-    execute_command = "/usr/bin/sudo /usr/bin/bash '{{ .Path }}'"
+    execute_command = "/usr/bin/sudo /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/bash '{{ .Path }}'"
     script          = "${path.root}/../scripts/helpers/check-opt-permissions.sh"
   }
 
   provisioner "shell" {
-    execute_command = "/usr/bin/sudo /usr/bin/python3 -I '{{ .Path }}' --local-bin"
+    execute_command = "/usr/bin/sudo /usr/bin/python3 -I '{{ .Path }}' --provisioning-bin"
     script          = "${path.root}/../scripts/helpers/check-build-toolcache.py"
   }
 
@@ -40,6 +40,7 @@ build {
   provisioner "shell" {
     inline = [
       "test '${var.helper_script_folder}' = '${var.image_folder}/helpers' && test '${var.installer_script_folder}' = '${var.image_folder}/installers' && test '${var.imagedata_file}' = '${var.image_folder}/imagedata.json'",
+      "test -d /opt/runner-provisioning/bin || /usr/bin/sudo /usr/bin/install -d -o root -g root -m 0755 -- /opt/runner-provisioning/bin",
       "mkdir -m 0700 -- /var/tmp/runner-image-upload",
       "mkdir -m 0755 -- /var/tmp/runner-image-upload/helpers /var/tmp/runner-image-upload/installers /var/tmp/runner-image-upload/post-gen /var/tmp/runner-image-upload/tests /var/tmp/runner-image-upload/docs-gen /var/tmp/runner-image-upload/docs-gen/software-report-base"
     ]
@@ -90,13 +91,13 @@ build {
   }
 
   provisioner "shell" {
-    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     script          = "${path.root}/../scripts/build/configure-apt-mock.sh"
   }
 
   provisioner "shell" {
     environment_vars = ["HELPER_SCRIPTS=${var.helper_script_folder}", "DEBIAN_FRONTEND=noninteractive", "APT_SNAPSHOT_TIMESTAMP=${var.apt_snapshot_timestamp}"]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     scripts = [
       "${path.root}/../scripts/build/install-ms-repos.sh",
       "${path.root}/../scripts/build/configure-apt-sources.sh",
@@ -105,12 +106,12 @@ build {
   }
 
   provisioner "shell" {
-    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     script          = "${path.root}/../scripts/build/configure-limits.sh"
   }
 
   provisioner "shell" {
-    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     inline = [
       "mv ${var.image_folder}/docs-gen ${var.image_folder}/SoftwareReport",
       "mv ${var.image_folder}/post-gen ${var.image_folder}/post-generation"
@@ -119,37 +120,37 @@ build {
 
   provisioner "shell" {
     environment_vars = ["HELPER_SCRIPTS=${var.helper_script_folder}", "IMAGE_VERSION=${var.image_version}", "IMAGEDATA_FILE=${var.imagedata_file}"]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     scripts          = ["${path.root}/../scripts/build/configure-image-data.sh"]
   }
 
   provisioner "shell" {
     environment_vars = ["IMAGE_VERSION=${var.image_version}", "IMAGE_OS=${var.image_os}", "HELPER_SCRIPTS=${var.helper_script_folder}"]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     scripts          = ["${path.root}/../scripts/build/configure-environment.sh"]
   }
 
   provisioner "shell" {
     environment_vars = ["DEBIAN_FRONTEND=noninteractive", "HELPER_SCRIPTS=${var.helper_script_folder}", "INSTALLER_SCRIPT_FOLDER=${var.installer_script_folder}"]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     scripts          = ["${path.root}/../scripts/build/install-apt-vital.sh"]
   }
 
   provisioner "shell" {
     environment_vars = ["HELPER_SCRIPTS=${var.helper_script_folder}", "INSTALLER_SCRIPT_FOLDER=${var.installer_script_folder}"]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     scripts          = ["${path.root}/../scripts/build/install-powershell.sh"]
   }
 
   provisioner "shell" {
     environment_vars = ["HELPER_SCRIPTS=${var.helper_script_folder}", "INSTALLER_SCRIPT_FOLDER=${var.installer_script_folder}"]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} pwsh -f {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} pwsh -f {{ .Path }}'"
     scripts          = ["${path.root}/../scripts/build/Install-PowerShellModules.ps1", "${path.root}/../scripts/build/Install-PowerShellAzModules.ps1"]
   }
 
   provisioner "shell" {
     environment_vars = ["HELPER_SCRIPTS=${var.helper_script_folder}", "INSTALLER_SCRIPT_FOLDER=${var.installer_script_folder}", "DEBIAN_FRONTEND=noninteractive"]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     scripts = [
       "${path.root}/../scripts/build/install-actions-cache.sh",
       "${path.root}/../scripts/build/install-apt-common.sh",
@@ -204,19 +205,19 @@ build {
 
   provisioner "shell" {
     environment_vars = ["HELPER_SCRIPTS=${var.helper_script_folder}", "INSTALLER_SCRIPT_FOLDER=${var.installer_script_folder}"]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     scripts          = ["${path.root}/../scripts/build/install-docker.sh"]
   }
 
   provisioner "shell" {
     environment_vars = ["HELPER_SCRIPTS=${var.helper_script_folder}", "INSTALLER_SCRIPT_FOLDER=${var.installer_script_folder}"]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} pwsh -f {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} pwsh -f {{ .Path }}'"
     scripts          = ["${path.root}/../scripts/build/Install-Toolset.ps1", "${path.root}/../scripts/build/Configure-Toolset.ps1"]
   }
 
   provisioner "shell" {
     environment_vars = ["HELPER_SCRIPTS=${var.helper_script_folder}", "INSTALLER_SCRIPT_FOLDER=${var.installer_script_folder}"]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     scripts          = ["${path.root}/../scripts/build/install-pipx-packages.sh"]
   }
 
@@ -228,30 +229,30 @@ build {
 
   provisioner "shell" {
     environment_vars = ["HELPER_SCRIPTS=${var.helper_script_folder}"]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     scripts          = ["${path.root}/../scripts/build/configure-snap.sh"]
   }
 
   provisioner "shell" {
-    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     script          = "${path.root}/../scripts/build/list-dpkg.sh"
   }
 
   provisioner "shell" {
-    execute_command   = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command   = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     expect_disconnect = true
     inline            = ["echo 'Reboot VM'", "sudo reboot"]
   }
 
   provisioner "shell" {
-    execute_command     = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command     = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     pause_before        = "5m0s"
     scripts             = ["${path.root}/../scripts/build/cleanup.sh"]
     start_retry_timeout = "10m"
   }
 
   provisioner "shell" {
-    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     inline = [
       "test -n \"$SUDO_USER\"",
       "test ! -e \"${var.image_folder}/software-report.md\" && test ! -L \"${var.image_folder}/software-report.md\"",
@@ -263,7 +264,7 @@ build {
 
   provisioner "shell" {
     environment_vars = [
-      "PATH=/usr/local/share/vcpkg:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin",
+      "PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin",
       "AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache",
       "RUNNER_TOOL_CACHE=/opt/hostedtoolcache",
       "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk",
@@ -292,7 +293,7 @@ build {
   }
 
   provisioner "shell" {
-    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     inline = [
       "install -o root -g root -m 0644 \"${var.image_folder}/software-report.md\" \"${var.image_folder}/.software-report.md.new\"",
       "mv -T -- \"${var.image_folder}/.software-report.md.new\" \"${var.image_folder}/software-report.md\"",
@@ -315,7 +316,7 @@ build {
 
   provisioner "shell" {
     environment_vars = [
-      "PATH=/usr/local/share/vcpkg:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin",
+      "PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin",
       "AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache",
       "RUNNER_TOOL_CACHE=/opt/hostedtoolcache",
       "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk",
@@ -330,13 +331,13 @@ build {
       "INSTALLER_SCRIPT_FOLDER=${var.installer_script_folder}",
       "IMAGE_FOLDER=${var.image_folder}",
     ]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     scripts          = ["${path.root}/../scripts/build/configure-system.sh"]
   }
 
   provisioner "shell" {
     environment_vars = [
-      "PATH=/usr/local/share/vcpkg:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin",
+      "PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin",
       "AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache",
       "RUNNER_TOOL_CACHE=/opt/hostedtoolcache",
       "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk",
@@ -349,12 +350,12 @@ build {
       "ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=/opt/actionarchivecache",
       "HELPER_SCRIPTS=${var.helper_script_folder}",
     ]
-    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command  = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     scripts          = ["${path.root}/../scripts/build/post-build-validation.sh"]
   }
 
   provisioner "shell" {
-    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
+    execute_command = "/usr/bin/sudo /usr/bin/sh -c 'export IMAGE_BUILD_PROVISIONING_PATH=true PATH=/opt/runner-provisioning/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache; {{ .Vars }} {{ .Path }}'"
     inline          = ["sleep 30", "if [ -x /usr/sbin/waagent ] && [ -f /etc/waagent.conf ]; then /usr/sbin/waagent -force -deprovision+user; fi && export HISTSIZE=0 && sync"]
   }
 

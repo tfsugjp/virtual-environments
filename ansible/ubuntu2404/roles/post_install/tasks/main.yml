@@ -39,7 +39,16 @@
   become: true
   when: >-
     not (live_host_provisioning | default(false) | bool) or
-    (live_host_reboot_required.stat.exists | default(false))
+    ((live_host_reboot_required.stat.exists | default(false)) and
+     not (live_host_defer_reboot | default(false) | bool))
+
+- name: Report the deferred live host reboot
+  ansible.builtin.debug:
+    msg: "A reboot is required. The maintenance controller will perform it."
+  when:
+    - live_host_provisioning | default(false) | bool
+    - live_host_defer_reboot | default(false) | bool
+    - live_host_reboot_required.stat.exists | default(false)
 
 - name: Wait for system to be reachable
   ansible.builtin.wait_for_connection:

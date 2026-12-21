@@ -1,4 +1,4 @@
-"""Exercise live PyPy detection and NVM preservation in temporary directories."""
+"""Exercise live PyPy detection and protected NVM provisioning in temporary directories."""
 
 import os
 from pathlib import Path
@@ -62,6 +62,9 @@ class LiveNvm(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        self.prefix = self.root / "provisioning"
+        self.profiles = self.root / "profile.d"
+        self.profiles.mkdir()
         self.skel = self.root / "skel"
         self.skel.mkdir()
         self.environment = self.root / "environment"
@@ -70,54 +73,63 @@ class LiveNvm(unittest.TestCase):
         self.helpers.mkdir()
         (self.helpers / "install.sh").write_text('''
 validate_download_path() { return 0; }
-get_github_api_json() { [[ ${NO_NETWORK:-0} != 1 ]] || return 90; echo '{}'; }
+get_github_api_json() { [[ "$NO_NETWORK" != 1 ]] || return 90; echo '{}'; }
 jq() { echo v0.40.3; }
 download_with_retry() {
     cp "$HELPER_SCRIPTS/fixture.sh" "$2" || return 1
     printf '%s\\n' "$2"
 }
 ''', encoding="utf-8")
-        (self.helpers / "etc-environment.sh").touch()
-        (self.helpers / "build-toolcache.sh").write_text(
-            'validate_build_toolcache_stage() { [[ -d "$2" && ! -L "$2" ]]; }\n', encoding="utf-8"
-        )
+        (self.helpers / "build-toolcache.sh").write_text('''
+prepare_build_toolcache() {
+    export PROVISIONING_PREFIX="$TEST_ROOT/provisioning"
+    mkdir -p "$PROVISIONING_PREFIX"
+}
+create_build_toolcache_stage() { mktemp -d "$TEST_ROOT/.build-toolcache.XXXXXXXX"; }
+validate_build_toolcache_stage() { [[ -d "$2" && ! -L "$2" ]]; }
+publish_provisioning_tree() { mv -T "$2" "$PROVISIONING_PREFIX/$3"; }
+''', encoding="utf-8")
         (self.helpers / "fixture.sh").write_text('''
 mkdir -p "$NVM_DIR/test"
-printf 'nvm fixture\\n' > "$NVM_DIR/nvm.sh"
+cat > "$NVM_DIR/nvm.sh" <<'NVM'
+nvm() { [[ "$1" == --version ]]; }
+NVM
+printf 'fixture\\n' > "$NVM_DIR/nvm-exec"
 ''', encoding="utf-8")
         self.script = self.root / "install-nvm.sh"
         self.script.write_text(
-            NVM.read_text(encoding="utf-8").replace("/etc/skel", str(self.skel))
-            .replace("/etc/environment", str(self.environment)), encoding="utf-8"
+            NVM.read_text(encoding="utf-8")
+            .replace("/etc/profile.d", str(self.profiles))
+            .replace("/opt/runner-provisioning", str(self.prefix)),
+            encoding="utf-8",
         )
 
     def run_nvm(self, **settings):
         return subprocess.run(
             ["bash", str(self.script), "--live-host"],
-            env={**os.environ, "HELPER_SCRIPTS": str(self.helpers), **settings},
+            env={**os.environ, "HELPER_SCRIPTS": str(self.helpers),
+                 "TEST_ROOT": str(self.root), "NO_NETWORK": "0", **settings},
             text=True, capture_output=True, timeout=15,
         )
 
     def test_existing_install_and_configuration_are_preserved(self):
-        nvm = self.skel / ".nvm"
-        nvm.mkdir()
-        (nvm / "nvm.sh").write_text("existing\n", encoding="utf-8")
-        (nvm / "alias").mkdir()
-        (nvm / "alias/default").write_text("custom\n", encoding="utf-8")
-        profile = self.skel / ".profile"
-        profile.write_text("export CUSTOM=keep\n", encoding="utf-8")
+        nvm = self.prefix / "nvm"
+        nvm.mkdir(parents=True)
+        (nvm / "nvm.sh").write_text("nvm() { [[ \"$1\" == --version ]]; }\n", encoding="utf-8")
+        (nvm / "nvm-exec").write_text("existing\n", encoding="utf-8")
+        old_nvm = self.skel / ".nvm"
+        old_nvm.mkdir()
+        (old_nvm / "nvm.sh").write_text("existing user configuration\n", encoding="utf-8")
         self.environment.write_text("NVM_DIR=/custom/nvm\nCUSTOM=keep\n", encoding="utf-8")
         result = self.run_nvm(NO_NETWORK="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((nvm / "nvm.sh").read_text(), "existing\n")
-        self.assertEqual((nvm / "alias/default").read_text(), "custom\n")
+        self.assertEqual((old_nvm / "nvm.sh").read_text(), "existing user configuration\n")
+        self.assertEqual((nvm / "nvm-exec").read_text(), "existing\n")
         self.assertEqual(self.environment.read_text(), "NVM_DIR=/custom/nvm\nCUSTOM=keep\n")
-        self.assertFalse((self.skel / ".bash_profile").exists())
+        profile = self.profiles / "runner-nvm.sh"
         original = profile.read_text()
-        self.assertTrue(original.startswith("export CUSTOM=keep\n"))
-        self.assertEqual(original.count("nvm.sh"), 2)
-        result = self.run_nvm(NO_NETWORK="1")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(str(nvm / "nvm.sh"), original)
+        self.assertEqual(self.run_nvm(NO_NETWORK="1").returncode, 0)
         self.assertEqual(profile.read_text(), original)
 
     def test_new_install_is_staged_and_failed_install_is_removed(self):
@@ -126,25 +138,27 @@ printf 'nvm fixture\\n' > "$NVM_DIR/nvm.sh"
         fixture.write_text(working_fixture + "\nexit 23\n", encoding="utf-8")
         result = self.run_nvm()
         self.assertEqual(result.returncode, 23, result.stderr)
-        self.assertFalse((self.skel / ".nvm").exists())
-        self.assertEqual(list(self.skel.glob(".nvm-stage.*")), [])
-        self.assertEqual(self.environment.read_text(), "CUSTOM=keep\n")
+        self.assertFalse((self.prefix / "nvm").exists())
+        self.assertEqual(list(self.root.glob(".build-toolcache.*")), [])
+        self.assertEqual(list(self.profiles.iterdir()), [])
         fixture.write_text(working_fixture, encoding="utf-8")
         result = self.run_nvm()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.skel / ".nvm/alias/default").read_text(), "system\n")
-        self.assertFalse((self.skel / ".nvm/test").exists())
-        self.assertEqual(list(self.skel.glob(".nvm-stage.*")), [])
-        self.assertIn("NVM_DIR=$HOME/.nvm", self.environment.read_text())
+        self.assertTrue((self.prefix / "nvm/nvm.sh").is_file())
+        self.assertFalse((self.prefix / "nvm/test").exists())
+        self.assertEqual(list(self.root.glob(".build-toolcache.*")), [])
+        self.assertEqual(self.environment.read_text(), "CUSTOM=keep\n")
         self.assertEqual(self.run_nvm(NO_NETWORK="1").returncode, 0)
 
     def test_incomplete_existing_install_is_not_replaced(self):
-        (self.skel / ".nvm").mkdir()
-        (self.skel / ".nvm/keep").write_text("keep", encoding="utf-8")
+        nvm = self.prefix / "nvm"
+        nvm.mkdir(parents=True)
+        (nvm / "keep").write_text("keep", encoding="utf-8")
         result = self.run_nvm(NO_NETWORK="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Incomplete existing NVM", result.stderr)
-        self.assertEqual((self.skel / ".nvm/keep").read_text(), "keep")
+        self.assertEqual((nvm / "keep").read_text(), "keep")
+        self.assertEqual(list(self.profiles.iterdir()), [])
 
 
 if __name__ == "__main__":

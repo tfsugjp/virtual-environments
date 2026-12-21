@@ -52,6 +52,7 @@
       - -File
       - "{{ installer_script_folder }}/Configure-Toolset.ps1"
   environment:
+    LIVE_HOST_PROVISIONING: "{{ (live_host_provisioning | default(false) | bool) | ternary('true', 'false') }}"
     PSModulePath: /opt/microsoft/powershell/7/Modules
     AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"

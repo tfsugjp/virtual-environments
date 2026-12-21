@@ -29,7 +29,8 @@ class AptWrapperTests(unittest.TestCase):
         self.real = self.root / "real"
         self.bin = self.root / "bin"
         self.tmp = self.root / "tmp"
-        for directory in (self.wrappers, self.real, self.bin, self.tmp):
+        self.helpers = self.root / "helpers"
+        for directory in (self.wrappers, self.real, self.bin, self.tmp, self.helpers):
             directory.mkdir()
         self.calls = self.root / "calls"
         self.count = self.root / "count"
@@ -83,8 +84,19 @@ echo 'apt output'
             self.bin / "sleep",
             '#!/bin/sh\nprintf "%s\\n" "$*" >> "$SLEEPS_FILE"\n',
         )
+        # Keep publication entirely inside the fixture while exercising the
+        # generated APT wrappers and their retry behavior.
+        (self.helpers / "build-toolcache.sh").write_text(
+            """prepare_build_toolcache() { :; }
+create_build_toolcache_stage() { mktemp -d "$TMPDIR/stage.XXXXXX"; }
+publish_provisioning_binary() {
+    cp -- "$1" "$WRAPPERS/$2"
+    chmod 0755 "$WRAPPERS/$2"
+}
+""",
+            encoding="utf-8",
+        )
         script = (BUILD / "configure-apt-mock.sh").read_text(encoding="utf-8")
-        script = script.replace("/usr/local/bin", str(self.wrappers))
         script = re.sub(
             r"/usr/bin/(apt-get|apt-key|apt)\b",
             lambda match: str(self.real / match[1]),
@@ -96,6 +108,8 @@ echo 'apt output'
             **os.environ,
             "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", ""),
             "TMPDIR": str(self.tmp),
+            "HELPER_SCRIPTS": str(self.helpers),
+            "WRAPPERS": str(self.wrappers),
             "COUNT_FILE": str(self.count),
             "CALLS_FILE": str(self.calls),
             "SLEEPS_FILE": str(self.sleeps),
@@ -331,7 +345,9 @@ class CommonAptConfiguration(unittest.TestCase):
         path = re.search(r"(?m)^    PATH: (.*)$", task)
         self.assertIsNotNone(path)
         directories = path[1].split(":")
-        self.assertLess(directories.index("/usr/bin"), directories.index("/usr/local/bin"))
+        self.assertNotIn("/usr/local/bin", directories)
+        self.assertNotIn("/usr/local/sbin", directories)
+        self.assertLess(directories.index("/usr/bin"), directories.index("/opt/runner-provisioning/bin"))
 
 
 @unittest.skipUnless(shutil.which("bash"), "Bash is unavailable")
