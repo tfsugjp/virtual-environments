@@ -442,11 +442,12 @@ class BuildToolcache(unittest.TestCase):
     def test_provisioning_tree_names_are_limited_to_managed_destinations(self):
         root = "/opt/runner-provisioning/"
         for name in ("swift", "lib/lein", "mssql-tools", "cmake-3.31.2", "julia1.11.7",
-                     "powershell-modules", "powershell-az-modules"):
+                     "powershell-modules", "powershell-az-modules", "lldb-13", "lldb-22", "lldb-29"):
             with self.subTest(name=name):
                 self.assertTrue(CHECKER.is_provisioning_tree(root + name))
         for name in ("", "../other", "swift/../other", "swift/child", "bin", "cmake-latest", "julia",
-                     "powershell-modules/child", "powershell-az-modules-other"):
+                     "powershell-modules/child", "powershell-az-modules-other", "lldb-12", "lldb-30",
+                     "lldb-022", "lldb-22/child"):
             with self.subTest(name=name):
                 self.assertFalse(CHECKER.is_provisioning_tree(root + name))
 

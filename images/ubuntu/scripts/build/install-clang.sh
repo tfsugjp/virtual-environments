@@ -14,8 +14,14 @@ if [[ ${1:-} == --live-host ]]; then
     live_host=true
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 fi
-source $HELPER_SCRIPTS/install.sh
-source $HELPER_SCRIPTS/os.sh
+source "$HELPER_SCRIPTS/install.sh"
+source "$HELPER_SCRIPTS/os.sh"
+
+if [[ $live_host == true ]]; then
+    source "$HELPER_SCRIPTS/build-toolcache.sh"
+    prepare_build_toolcache "$HELPER_SCRIPTS"
+    update_live_apt_cache
+fi
 
 install_compiler_packages() {
     if [[ "$live_host" == true ]]; then
@@ -25,11 +31,122 @@ install_compiler_packages() {
     fi
 }
 
+# Ubuntu's versioned Python LLDB packages conflict with each other. Keep
+# their matching files in a private tree so all requested debuggers coexist.
+install_private_lldb() (
+    local version=$1 package_version tree stage payload package package_name package_arch
+    local architecture python_dir python_relative name target python_version native_link sibling
+    local -a packages python_dirs native_links
+    local -A seen=()
+    if [[ ! $version =~ ^[0-9]{1,2}$ ]]; then
+        echo "Invalid LLVM version: $version" >&2
+        return 1
+    fi
+    if [[ $(dpkg-query -W -f='${Status}' "lldb-$version" 2>/dev/null || true) == 'install ok installed' ]]; then
+        return 0
+    fi
+    package_version=$(dpkg-query -W -f='${Version}' "liblldb-$version")
+    [[ $package_version =~ ^[0-9]+(:[0-9]+)?[0-9A-Za-z.+~:-]*$ ]] || {
+        echo "Invalid installed LLDB library version: $package_version" >&2; return 1;
+    }
+    tree="$PROVISIONING_PREFIX/lldb-$version"
+    validate_build_toolcache_stage "$HELPER_SCRIPTS" "$tree"
+    if [[ ! -f $tree/.package-version || -L $tree/.package-version || $(< "$tree/.package-version") != "$package_version" ]]; then
+        stage=$(create_build_toolcache_stage)
+        trap 'rm -rf -- "$stage"' EXIT
+        mkdir "$stage/payload"
+        (
+            cd "$stage"
+            apt-get -o Acquire::AllowInsecureRepositories=false \
+                -o Acquire::AllowWeakRepositories=false \
+                -o Acquire::AllowDowngradeToInsecureRepositories=false \
+                -o APT::Get::AllowUnauthenticated=false download \
+                "lldb-$version=$package_version" "python3-lldb-$version=$package_version" "liblldb-$version=$package_version"
+        )
+        shopt -s nullglob
+        packages=("$stage"/*.deb)
+        (( ${#packages[@]} == 3 )) || { echo "Expected three LLDB packages" >&2; return 1; }
+        architecture=$(dpkg --print-architecture)
+        for package in "${packages[@]}"; do
+            package_name=$(dpkg-deb -f "$package" Package)
+            package_arch=$(dpkg-deb -f "$package" Architecture)
+            [[ $package_name == "lldb-$version" || $package_name == "python3-lldb-$version" || $package_name == "liblldb-$version" ]] &&
+                [[ -z ${seen[$package_name]:-} && ( $package_arch == "$architecture" || $package_arch == all ) ]] &&
+                [[ $(dpkg-deb -f "$package" Version) == "$package_version" ]] || {
+                    echo "Unexpected LLDB package: $package" >&2; return 1;
+                }
+            seen[$package_name]=true
+            dpkg-deb -x "$package" "$stage/payload"
+        done
+        # Ubuntu's documentation links refer to the separate libllvm package.
+        # Documentation is unnecessary in this private runtime.
+        [[ ! -L $stage/payload/usr && ! -L $stage/payload/usr/share ]] || {
+            echo "Unexpected LLDB package layout" >&2; return 1;
+        }
+        rm -rf -- "$stage/payload/usr/share/doc"
+        mapfile -t python_dirs < <(find "$stage/payload/usr/lib/llvm-$version/lib" -type d \
+            \( -path '*/site-packages/lldb' -o -path '*/dist-packages/lldb' \) -print)
+        (( ${#python_dirs[@]} == 1 )) || { echo "Expected one LLDB Python module" >&2; return 1; }
+        python_dir=${python_dirs[0]%/lldb}
+        python_relative=${python_dir#"$stage/payload/"}
+        [[ $python_relative =~ ^usr/lib/llvm-$version/lib/python3[.][0-9]+/(site|dist)-packages$ &&
+           ! -L $python_dir/lldb/native ]] || {
+            echo "Unexpected LLDB Python layout: $python_relative" >&2; return 1;
+        }
+        # LLVM 22's native binding points to liblldb.so, which is supplied by
+        # the development package. Use the matching versioned binding shipped
+        # in python3-lldb instead of adding a system-wide development package.
+        native_links=("$python_dir/lldb/native"/_lldb*.so)
+        for native_link in "${native_links[@]}"; do
+            [[ -L $native_link && $(readlink -- "$native_link") == ../../../../liblldb.so ]] || {
+                echo "Unexpected LLDB native binding: $native_link" >&2; return 1;
+            }
+            sibling="$python_dir/lldb/${native_link##*/}"
+            [[ -L $sibling || -f $sibling ]] || {
+                echo "Missing versioned LLDB binding: $sibling" >&2; return 1;
+            }
+            ln -sfn -- "../${native_link##*/}" "$native_link"
+        done
+        mkdir "$stage/payload/bin"
+        cat > "$stage/payload/bin/lldb-$version" <<EOF
+#!/bin/bash
+unset PYTHONHOME
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$tree/$python_relative:$tree/$python_relative/lldb"
+exec "$tree/usr/lib/llvm-$version/bin/lldb" "\$@"
+EOF
+        chmod 0755 "$stage/payload/bin/lldb-$version"
+        printf '%s\n' "$package_version" > "$stage/payload/.package-version"
+        publish_provisioning_tree "$HELPER_SCRIPTS" "$stage/payload" "lldb-$version"
+    fi
+    link_provisioning_tool "$tree/bin/lldb-$version" "lldb-$version"
+    for name in lldb-argdumper lldb-dap lldb-instr lldb-server; do
+        if [[ -e $tree/usr/bin/$name-$version ]]; then
+            target=$(realpath -e -- "$tree/usr/bin/$name-$version")
+            link_provisioning_tool "$target" "$name-$version"
+        fi
+    done
+    env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin "$tree/bin/lldb-$version" --version
+    mapfile -t python_dirs < <(find "$tree/usr/lib/llvm-$version/lib" -type d \
+        \( -path '*/site-packages/lldb' -o -path '*/dist-packages/lldb' \) -print)
+    (( ${#python_dirs[@]} == 1 )) || { echo "Expected one installed LLDB Python module" >&2; return 1; }
+    python_dir=${python_dirs[0]%/lldb}
+    python_version=$(env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/python3 -I -B -c \
+        'import sys; sys.path[:0] = [sys.argv[1], sys.argv[1] + "/lldb"]; import lldb; print(lldb.SBDebugger.GetVersionString())' "$python_dir")
+    [[ $python_version =~ ^lldb[[:space:]]+version[[:space:]]+$version([.]|[[:space:]]|$) ]] || {
+        echo "Unexpected LLDB Python version: $python_version" >&2; return 1;
+    }
+)
+
 install_clang() {
     local version=$1
 
     echo "Installing clang-$version..."
-    install_compiler_packages "clang-$version" "lldb-$version" "lld-$version" "clang-format-$version" "clang-tidy-$version"
+    if [[ $live_host == true ]]; then
+        install_compiler_packages "clang-$version" "lld-$version" "clang-format-$version" "clang-tidy-$version" "liblldb-$version"
+        install_private_lldb "$version"
+    else
+        install_compiler_packages "clang-$version" "lldb-$version" "lld-$version" "clang-format-$version" "clang-tidy-$version"
+    fi
     if is_ubuntu22_arm64 || is_ubuntu24_arm64; then
         install_compiler_packages "llvm-$version"
     fi

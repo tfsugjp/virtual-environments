@@ -98,7 +98,7 @@ publish_provisioning_tree() (
     fi
     case "$name" in
         swift|sbt|sqlpackage|pipx|rustup|cargo|azure-cli|azcliextensions|google-cloud-sdk|aws-cli|aws-sam-cli|miniconda|lib/lein|mssql-tools|chromedriver|chromium|edge-driver|gecko-driver|chrome|edge|firefox|nvm|maven|gradle|ant|dotnet|dotnet-tools|powershell-modules|powershell-az-modules) ;;
-        *) [[ "$name" =~ ^(cmake-|julia)[0-9]+([.][0-9]+)+$ || "$name" =~ ^jdk-[0-9]+-[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9.]+)?$ ]] || {
+        *) [[ "$name" =~ ^(cmake-|julia)[0-9]+([.][0-9]+)+$ || "$name" =~ ^jdk-[0-9]+-[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9.]+)?$ || "$name" =~ ^lldb-(1[3-9]|2[0-9])$ ]] || {
             echo "Unexpected provisioning tree: $name" >&2; return 1;
         } ;;
     esac

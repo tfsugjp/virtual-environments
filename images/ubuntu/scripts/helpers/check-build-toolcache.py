@@ -39,6 +39,7 @@ def is_provisioning_tree(path):
         return False
     name = path[len(PROVISIONING_ROOT) + 1:]
     return (name in PROVISIONING_TREES or bool(provisioning_jdk_version(path))
+            or bool(re.fullmatch(r"lldb-(?:1[3-9]|2[0-9])", name))
             or bool(re.fullmatch(r"(?:cmake-|julia)[0-9]+(?:[.][0-9]+)+", name)))
 
 
