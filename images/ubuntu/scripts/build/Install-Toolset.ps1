@@ -26,9 +26,17 @@ function Assert-ProtectedModuleTree {
 
 function Initialize-ProtectedModulePath {
     # Validate each tree before allowing PowerShell to auto-load from it.
+    if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+        Initialize-PrivatePowerShellModulePath
+        return
+    }
     Assert-ProtectedModuleTree -Path "$PSHOME/Modules"
     Assert-ProtectedModuleTree -Path '/usr/local/share/powershell/Modules'
     $env:PSModulePath = "/usr/local/share/powershell/Modules:$PSHOME/Modules"
+}
+
+if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+    . "$PSScriptRoot/Private-PowerShellModules.ps1"
 }
 
 function Assert-BuildToolcache {

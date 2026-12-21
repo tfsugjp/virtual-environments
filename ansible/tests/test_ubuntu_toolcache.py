@@ -90,6 +90,7 @@ class UbuntuToolcache(unittest.TestCase):
                 task["ansible.builtin.set_fact"]["_validation_build_environment"]
                 for task in iter_tasks(tasks)
                 if "_validation_build_environment" in task.get("ansible.builtin.set_fact", {})
+                and isinstance(task["ansible.builtin.set_fact"]["_validation_build_environment"], dict)
             ]
             found = set()
             for task in iter_tasks(tasks):

@@ -116,7 +116,9 @@ php "$installer" --install-dir="$stage" --filename=composer
 publish_provisioning_file "$HELPER_SCRIPTS" "$stage/composer" composer
 
 # Add composer bin folder to path
-prepend_etc_environment_path '$HOME/.config/composer/vendor/bin'
+if [[ "$live_host" != true ]]; then
+    prepend_etc_environment_path '$HOME/.config/composer/vendor/bin'
+fi
 
 # Install phpunit (for PHP)
 phpunit=$(download_with_retry https://phar.phpunit.de/phpunit-8.phar "$stage/phpunit")

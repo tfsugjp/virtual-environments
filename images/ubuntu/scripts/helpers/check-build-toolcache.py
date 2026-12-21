@@ -13,7 +13,8 @@ PROVISIONING_ROOT = "/opt/runner-provisioning"
 PROVISIONING_TREES = {"swift", "sbt", "sqlpackage", "pipx", "rustup", "cargo", "azure-cli",
                       "azcliextensions", "google-cloud-sdk", "aws-cli", "aws-sam-cli", "miniconda", "lib/lein",
                       "mssql-tools", "chromedriver", "chromium", "edge-driver", "gecko-driver", "chrome", "edge", "firefox",
-                      "nvm", "maven", "gradle", "ant", "dotnet", "dotnet-tools"}
+                      "nvm", "maven", "gradle", "ant", "dotnet", "dotnet-tools", "powershell-modules",
+                      "powershell-az-modules"}
 BROWSER_SANDBOXES = {PROVISIONING_ROOT + "/chrome/chrome-sandbox", PROVISIONING_ROOT + "/edge/msedge-sandbox"}
 JAVA_VERSION = r"[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z]+(?:[.][0-9A-Za-z]+)*)?"
 

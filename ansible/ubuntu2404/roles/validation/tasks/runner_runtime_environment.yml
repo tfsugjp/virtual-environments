@@ -357,3 +357,66 @@
   become_user: "{{ _runtime_service_user }}"
   no_log: true
   notify: Restart GitHub Actions runner after toolcache changes
+
+- name: Select existing PowerShell module paths for live runners
+  ansible.builtin.set_fact:
+    _runtime_runner_module_paths: >-
+      {{ (_runtime_existing_environment.content | default('') | b64decode).splitlines()
+         | select('match', '^PSModulePath=') | list }}
+    _runtime_system_module_paths: >-
+      {{ (_runtime_system_environment.content | b64decode).splitlines()
+         | select('match', '^PSModulePath=') | list }}
+    _runtime_unit_module_paths: >-
+      {{ _runtime_unit_environment | regex_findall('(?:^| )[\"]?PSModulePath=([^\" ]+)[\"]?(?= |$)') }}
+  when: live_host_provisioning | default(false) | bool
+  no_log: true
+
+- name: Require unambiguous live PowerShell module paths
+  ansible.builtin.assert:
+    that:
+      - _runtime_runner_module_paths | length <= 1
+      - _runtime_system_module_paths | length <= 1
+      - _runtime_unit_module_paths | length <= 1
+      - >-
+        (_runtime_runner_module_paths | length > 0) or
+        ((_runtime_unit_environment_files | length == 0) and
+         (not (_runtime_unit_environment is search('(^| )[\"]?PSModulePath=') ) or
+          _runtime_unit_module_paths | length == 1))
+    fail_msg: "The runner's effective PowerShell module path requires manual resolution."
+  when: live_host_provisioning | default(false) | bool
+  no_log: true
+
+- name: Preserve the existing live PowerShell module path
+  ansible.builtin.set_fact:
+    _runtime_original_module_path: >-
+      {{ (_runtime_runner_module_paths[0].split('=', 1)[1] if _runtime_runner_module_paths | length else
+          (_runtime_unit_module_paths[0] if _runtime_unit_module_paths | length else
+           (_runtime_system_module_paths[0].split('=', 1)[1] | trim('"') if _runtime_system_module_paths | length else ''))) }}
+    _runtime_protected_module_paths:
+      - /opt/runner-provisioning/powershell-az-modules
+      - /opt/runner-provisioning/powershell-modules
+      - /opt/microsoft/powershell/7/Modules
+  when: live_host_provisioning | default(false) | bool
+  no_log: true
+
+- name: Record the protected live PowerShell module path
+  ansible.builtin.set_fact:
+    _runtime_effective_module_path: >-
+      {{ (_runtime_protected_module_paths +
+          ((_runtime_original_module_path.split(':') | reject('in', _runtime_protected_module_paths) | list)
+           if _runtime_original_module_path else [])) | join(':') }}
+  when: live_host_provisioning | default(false) | bool
+  no_log: true
+
+- name: Set the live runner's PowerShell module path
+  ansible.builtin.lineinfile:
+    path: "{{ _runtime_working_directory }}/.env"
+    regexp: '^PSModulePath='
+    line: "PSModulePath={{ _runtime_effective_module_path }}"
+    create: true
+    mode: '0600'
+  become: true
+  become_user: "{{ _runtime_service_user }}"
+  when: live_host_provisioning | default(false) | bool
+  no_log: true
+  notify: Restart GitHub Actions runner after toolcache changes

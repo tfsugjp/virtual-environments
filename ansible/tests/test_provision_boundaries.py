@@ -184,5 +184,47 @@ class ProvisionBoundaries(unittest.TestCase):
                 self.assertIn("live_host_provisioning", task["when"])
                 self.assertEqual(task["args"]["executable"], "/bin/bash")
         toolset = yaml.safe_load((ROLES / "toolset_configuration/tasks/main.yml").read_text())
-        configure = next(t for t in toolset if t["name"] == "Configure toolset")
-        self.assertIn("live_host_provisioning", configure["environment"]["LIVE_HOST_PROVISIONING"])
+        powershell = yaml.safe_load((ROLES / "powershell/tasks/main.yml").read_text())
+        for tasks, name in ((powershell, "Install PowerShell modules"),
+                            (toolset, "Install toolset"), (toolset, "Configure toolset")):
+            with self.subTest(task=name):
+                task = next(t for t in tasks if t["name"] == name)
+                flag = task["environment"]["LIVE_HOST_PROVISIONING"]
+                self.assertIn("live_host_provisioning | default(false) | bool", flag)
+                self.assertIn("ternary('true', 'false')", flag)
+
+    def test_live_validation_uses_verified_private_powershell_modules(self):
+        tasks = yaml.safe_load((ROLES / "validation/tasks/validation_run.yml").read_text())
+        by_name = {task["name"]: task for task in tasks}
+        verify = by_name["Verify protected PowerShell module trees for live validation"]
+        self.assertIn("live_host_provisioning", verify["when"])
+        self.assertEqual(verify["loop"], [
+            "/opt/runner-provisioning/powershell-az-modules",
+            "/opt/runner-provisioning/powershell-modules",
+            "/opt/microsoft/powershell/7/Modules",
+        ])
+        environment = by_name["Use protected PowerShell modules for live validation"]
+        self.assertIn("live_host_provisioning", environment["when"])
+        self.assertTrue(environment["no_log"])
+        self.assertIn("LIVE_HOST_PROVISIONING", str(environment))
+        self.assertIn(":".join(verify["loop"]), str(environment))
+        outputs = by_name["Generate and collect validation outputs"]["block"]
+        for task in (next(t for t in outputs if t["name"] == "Generate software report"),
+                     next(t for t in outputs if t["name"] == "Run all tests"),
+                     by_name["Post-build validation"]):
+            self.assertIn("_validation_build_environment", task["environment"])
+
+    def test_live_runner_preserves_existing_powershell_module_paths(self):
+        tasks = yaml.safe_load((ROLES / "validation/tasks/runner_runtime_environment.yml").read_text())
+        by_name = {task["name"]: task for task in tasks}
+        select = by_name["Select existing PowerShell module paths for live runners"]
+        self.assertTrue(select["no_log"])
+        self.assertIn("_runtime_existing_environment", str(select))
+        update = by_name["Set the live runner's PowerShell module path"]
+        self.assertTrue(update["no_log"])
+        self.assertEqual(update["become_user"], "{{ _runtime_service_user }}")
+        self.assertIn("_runtime_effective_module_path", update["ansible.builtin.lineinfile"]["line"])
+        original = by_name["Preserve the existing live PowerShell module path"]
+        self.assertIn("/opt/runner-provisioning/powershell-az-modules", str(original))
+        self.assertIn("/opt/runner-provisioning/powershell-modules", str(original))
+        self.assertIn("_runtime_original_module_path.split(':')", str(by_name["Record the protected live PowerShell module path"]))

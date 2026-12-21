@@ -4,6 +4,7 @@
 ################################################################################
 
 $ErrorActionPreference = "Stop"
+$PSModuleAutoLoadingPreference = 'None'
 . "$PSScriptRoot/Initialize-ProvisioningEnvironment.ps1"
 $ProgressPreference = "SilentlyContinue"
 
@@ -84,12 +85,30 @@ function Test-AzureModuleVersion {
     }
 }
 
-# Root provisioning must not import modules from a runner's search paths.
-Assert-ProtectedModuleTree -Path "$PSHOME/Modules"
-Assert-ProtectedModuleTree -Path '/usr/local/share/powershell/Modules'
-$env:PSModulePath = "/usr/local/share/powershell/Modules:$PSHOME/Modules"
+# Live provisioning never searches the shared system module directory.
+if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+    . "$PSScriptRoot/Private-PowerShellModules.ps1"
+    Initialize-PrivatePowerShellModulePath
+} else {
+    Assert-ProtectedModuleTree -Path "$PSHOME/Modules"
+    Assert-ProtectedModuleTree -Path '/usr/local/share/powershell/Modules'
+    $env:PSModulePath = "/usr/local/share/powershell/Modules:$PSHOME/Modules"
+}
 $PSModuleAutoLoadingPreference = 'All'
 Import-Module "$env:HELPER_SCRIPTS/../tests/Helpers.psm1"
+
+if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+    $requests = @()
+    foreach ($module in (Get-ToolsetContent).azureModules) {
+        foreach ($version in $module.versions) {
+            $requests += @{ Name = $module.name; Version = $version }
+        }
+    }
+    Install-PrivatePowerShellModules -Tree 'powershell-az-modules' -Requests $requests
+    Initialize-PrivatePowerShellModulePath
+    Invoke-PesterTests -TestFile "PowerShellModules" -TestName "AzureModules"
+    exit 0
+}
 
 # Get modules content from toolset
 $modules = (Get-ToolsetContent).azureModules

@@ -84,6 +84,7 @@
     - "{{ installer_script_folder }}/Install-PowerShellModules.ps1"
     - "{{ installer_script_folder }}/Install-PowerShellAzModules.ps1"
   environment:
+    LIVE_HOST_PROVISIONING: "{{ (live_host_provisioning | default(false) | bool) | ternary('true', 'false') }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
   become: true
