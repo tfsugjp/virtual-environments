@@ -53,9 +53,7 @@ Describe "Android" -Skip:(Test-IsArm64) {
         [version]$buildToolsMinVersion = (Get-ToolsetContent).android.build_tools_min_version
         [array]$ndkVersions = (Get-ToolsetContent).android.ndk.versions
         $sdkRoot = Get-AndroidSDKRoot
-        $ndkFullVersions = $ndkVersions |
-            ForEach-Object { (Get-ChildItem "$sdkRoot/ndk/${_}.*" |
-            Select-Object -Last 1).Name } | ForEach-Object { "ndk/${_}" }
+        $ndkPackages = $ndkVersions | ForEach-Object { "ndk;${_}" }
         # Platforms starting with a letter are the preview versions, which is not installed on the image
         $platformVersionsList = ($androidSdkManagerPackages |
             Where-Object { "$_".StartsWith("platforms;") }) -replace 'platforms;android-', '' |
@@ -74,7 +72,7 @@ Describe "Android" -Skip:(Test-IsArm64) {
         $androidPackages = @(
             $platformsInstalled,
             $buildTools,
-            $ndkFullVersions,
+            $ndkPackages,
             "platform-tools",
             ((Get-ToolsetContent).android.extra_list | ForEach-Object { "extras/${_}" }),
             ((Get-ToolsetContent).android.addon_list | ForEach-Object { "add-ons/${_}" }),
@@ -82,6 +80,9 @@ Describe "Android" -Skip:(Test-IsArm64) {
         )
 
         $androidPackages = $androidPackages | ForEach-Object { $_ }
+        if (-not $platformsInstalled -or -not $buildTools) {
+            throw "Unable to discover Android platform or build-tools packages."
+        }
     }
 
     Context "SDKManagers" {
@@ -93,17 +94,27 @@ Describe "Android" -Skip:(Test-IsArm64) {
         )
 
         It "Sdkmanager from <PackageName> is available" -TestCases $testCases {
-            "$Sdkmanager --version" | Should -ReturnZeroExitCode
+            & $Sdkmanager --version | Out-Null
+            $LASTEXITCODE | Should -Be 0
         }
     }
 
     Context "Packages" {
-        $testCases = $androidPackages | ForEach-Object { @{ PackageName = $_ } }
+        # Pester runs It blocks in a separate scope from discovery.
+        $testCases = $androidPackages | ForEach-Object { @{ PackageName = $_; SDKRootPath = $sdkRoot } }
 
         It "<PackageName>" -TestCases $testCases {
+            if ($PackageName -match '^ndk;([0-9]+)$') {
+                $ndkMajor = $Matches[1]
+                $ndkRoot = Join-Path $SDKRootPath "ndk"
+                $versions = @(Get-ChildItem -LiteralPath $ndkRoot -Directory -Filter "$ndkMajor.*" -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -match "^${ndkMajor}\.[0-9]+(\.[0-9]+)*$" })
+                $versions.Count | Should -BeGreaterThan 0
+                return
+            }
             # Convert 'cmake;3.6.4111459' -> 'cmake/3.6.4111459'
             $PackageName = $PackageName.Replace(";", "/")
-            $targetPath = Join-Path (Get-AndroidSDKRoot) $PackageName
+            $targetPath = Join-Path $SDKRootPath $PackageName
             $targetPath | Should -Exist
         }
     }
