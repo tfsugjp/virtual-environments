@@ -134,7 +134,7 @@ If a task fails, stop before proceeding to the next host. Review the failure and
 ## Sources and Selection Evidence
 
 | ID | Title | Exact URL | Checked on | Relevant claim | Relevance |
-|----|-------|-----------|------------|----------------|-----------|
+| ---- | ------- | ----------- | ------------ | ---------------- | ----------- |
 | S1 | ansible-playbook | <https://docs.ansible.com/projects/ansible/latest/cli/ansible-playbook.html> | 2026-12-21 | Syntax checks and host listing | Preview target selection |
 | S2 | ansible.builtin.reboot | <https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/reboot_module.html> | 2026-12-21 | Reboot and reconnection checks | Verify host recovery |
 | S3 | needrestart changes in Ubuntu 24.04 | <https://discourse.ubuntu.com/t/needrestart-changes-in-ubuntu-24-04-service-restarts/44671> | 2026-12-21 | Package scripts can restart services independently | Plan for service interruption |
@@ -142,5 +142,5 @@ If a task fails, stop before proceeding to the next host. Review the failure and
 ## Change History
 
 | Date | Previous summary | New summary | Reason | Sources | Approval |
-|------|------------------|-------------|--------|---------|----------|
+| ------ | ------------------ | ------------- | -------- | --------- | ---------- |
 | 2026-12-21 | Initial record | Live host provisioning runbook | Protect existing services and data during deployment | S1, S2, S3 | Approved Issue #22 plan |

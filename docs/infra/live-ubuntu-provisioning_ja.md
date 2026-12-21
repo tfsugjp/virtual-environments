@@ -134,7 +134,7 @@ Ansible の結果、PowerShell の版、ソフトウェア報告書、検証結�
 ## 情報源
 
 | ID | 文書 | URL | 確認日 | 内容 | 用途 |
-|----|------|-----|--------|------|------|
+| ---- | ------ | ----- | -------- | ------ | ------ |
 | S1 | ansible-playbook | <https://docs.ansible.com/projects/ansible/latest/cli/ansible-playbook.html> | 2026-12-21 | 構文検査とホスト一覧 | 対象の事前確認 |
 | S2 | ansible.builtin.reboot | <https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/reboot_module.html> | 2026-12-21 | 再起動と再接続の検査 | ホストの復旧確認 |
 | S3 | needrestart changes in Ubuntu 24.04 | <https://discourse.ubuntu.com/t/needrestart-changes-in-ubuntu-24-04-service-restarts/44671> | 2026-12-21 | パッケージが独自にサービスを再起動する可能性 | 停止影響の計画 |
@@ -142,5 +142,5 @@ Ansible の結果、PowerShell の版、ソフトウェア報告書、検証結�
 ## 変更履歴
 
 | 日付 | 変更前 | 変更後 | 理由 | 情報源 | 承認 |
-|------|--------|--------|------|--------|------|
+| ------ | -------- | -------- | ------ | -------- | ------ |
 | 2026-12-21 | 初版 | 稼働中ホスト向け運用ガイド | 展開時の既存サービスとデータの保護 | S1, S2, S3 | Issue #22 の承認済み計画 |
