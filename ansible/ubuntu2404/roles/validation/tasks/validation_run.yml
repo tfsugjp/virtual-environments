@@ -117,6 +117,7 @@
   ansible.builtin.set_fact:
     _validation_build_environment:
       PATH: /usr/local/share/vcpkg:/usr/local/.ghcup/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/runner-provisioning/bin
+      HELPER_SCRIPTS: "{{ helper_script_folder }}"
       GHCUP_INSTALL_BASE_PREFIX: /usr/local
       AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
       RUNNER_TOOL_CACHE: "{{ agent_tools_directory }}"

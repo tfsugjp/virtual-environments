@@ -109,6 +109,7 @@ class ProvisionBoundaries(unittest.TestCase):
         tasks = yaml.safe_load((ROLES / "validation/tasks/validation_run.yml").read_text())
         by_name = {task["name"]: task for task in tasks}
         environment = by_name["Set the protected validation environment"]["ansible.builtin.set_fact"]["_validation_build_environment"]
+        self.assertEqual(environment["HELPER_SCRIPTS"], "{{ helper_script_folder }}")
         self.assertEqual(environment["ANDROID_SDK_ROOT"], "/usr/local/lib/android/sdk")
         self.assertEqual(environment["VCPKG_ROOT"], "/usr/local/share/vcpkg")
         self.assertEqual(environment["GIT_CONFIG_VALUE_0"], environment["VCPKG_ROOT"])
