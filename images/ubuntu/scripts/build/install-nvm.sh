@@ -31,11 +31,16 @@ else
     version=$(printf '%s\n' "$release" | jq -er '.tag_name')
     [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid NVM release" >&2; exit 1; }
     installer=$(download_with_retry "https://raw.githubusercontent.com/nvm-sh/nvm/$version/install.sh" "$stage/install.sh")
-    env -i HOME=/root PATH="$PATH" NVM_DIR="$stage/nvm" NVM_INSTALL_VERSION="$version" \
+    # The upstream installer requires a custom NVM_DIR to already exist.
+    # The enclosing staging directory remains private until publication.
+    install -d -m 0755 -- "$stage/nvm"
+    install -d -m 0700 -- "$stage/home"
+    env -i HOME="$stage/home" PATH="$PATH" NVM_DIR="$stage/nvm" NVM_INSTALL_VERSION="$version" \
         PROFILE=/dev/null METHOD=script /usr/bin/bash "$installer"
     [[ -s "$stage/nvm/nvm.sh" && ! -L "$stage/nvm/nvm.sh" && -f "$stage/nvm/nvm-exec" && ! -L "$stage/nvm/nvm-exec" ]] || {
         echo "Incomplete NVM installation" >&2; exit 1;
     }
+    chmod 0755 -- "$stage/nvm"
     rm -rf -- "$stage/nvm/test"
     validate_build_toolcache_stage "$HELPER_SCRIPTS" "$stage/nvm"
     publish_provisioning_tree "$HELPER_SCRIPTS" "$stage/nvm" nvm
