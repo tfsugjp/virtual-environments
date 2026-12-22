@@ -3,7 +3,7 @@
 ## Record Metadata
 
 - Owner: unknown
-- Last updated: 2026-12-21
+- Last updated: 2026-12-22
 - Status: accepted
 - Documentation approval: Approved Issue #22 plan in the Codex conversation, 2026-12-21
 - Related ADR: [Protected provisioning](../adr/0001-protected-provisioning.md)
@@ -27,6 +27,12 @@ Check again for workers after stopping the listeners and wait for any remaining 
 The protection checks reject unsafe paths. Restore affected paths from a verified baseline using scoped maintenance. Stop if the baseline or recovery method cannot be verified.
 
 For verified root-owned Ubuntu directories with mode 0775 or 0777, set `repair_protected_directory_modes=true` alongside live mode. This restores only `/opt`, `/usr/share` and `/usr/local/bin` to 0755, records original modes under `/var/lib/protected-directory-repair`, and leaves their contents unchanged. Existing tree checks still apply.
+
+For Miniconda bootstrap recovery, keep the package cache in the root-only quarantine recorded under
+`/opt/runner-provisioning/.miniconda-state`. The active prefix must pass the protected-tree checks.
+Adopt an existing cache only after explicit approval of its recorded identity.
+If validation fails, restore the cache when its identity still matches and retain the transaction record.
+Do not execute or delete quarantined contents.
 
 For an explicitly approved full rebuild, inspect all six managed trees with `images/ubuntu/scripts/helpers/reset-managed-provisioning.py` using `--path` before removing any.
 After approval to reset, remove each exact path with `--remove --path PATH --confirm RESET-MANAGED-PROVISIONING`, then rebuild from trusted sources.
@@ -171,3 +177,4 @@ Remove only temporary inventory or artifacts created for this run, following the
 | 2026-12-21 | Initial record | Live host provisioning runbook | Protect existing services and data during deployment | S1, S2, S3 | Approved Issue #22 plan |
 | 2026-12-21 | Manual restoration only | Scoped directory mode repair | Handle existing hosts with mode 0777 | Issue #22 | Approved in Codex conversation |
 | 2026-12-21 | Scoped directory mode repair | Authorized managed tree rebuilds | Recreate unsafe tool trees without backups and preserve unrelated entries | Issue #22 | Codex conversation |
+| 2026-12-22 | Protected tree recovery | Miniconda cache quarantine | Preserve split-package cache data during validation | ADR 0001 | Approved in Codex conversation |
