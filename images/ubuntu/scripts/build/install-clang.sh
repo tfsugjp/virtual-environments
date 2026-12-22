@@ -35,6 +35,7 @@ install_compiler_packages() {
 # their matching files in a private tree so all requested debuggers coexist.
 install_private_lldb() (
     local version=$1 package_version tree stage payload package package_name package_arch
+    local library_package= candidate package_info package_status query_status
     local architecture python_dir python_relative name target python_version native_link sibling
     local -a packages python_dirs native_links
     local -A seen=()
@@ -45,7 +46,36 @@ install_private_lldb() (
     if [[ $(dpkg-query -W -f='${Status}' "lldb-$version" 2>/dev/null || true) == 'install ok installed' ]]; then
         return 0
     fi
-    package_version=$(dpkg-query -W -f='${Version}' "liblldb-$version")
+    # Ubuntu renamed some runtime libraries for the 64-bit time transition.
+    # Require one fully installed package and fail closed on query errors.
+    for candidate in "liblldb-$version" "liblldb-${version}t64"; do
+        if package_info=$(LC_ALL=C dpkg-query -W -f='${Status}\t${Version}\n' "$candidate" 2>&1); then
+            [[ $package_info == *$'\t'* ]] || {
+                echo "Invalid LLDB library package information: $candidate" >&2; return 1;
+            }
+            package_status=${package_info%%$'\t'*}
+            case "$package_status" in
+                "install ok installed"|"hold ok installed")
+                    [[ -z $library_package ]] || {
+                        echo "Multiple installed LLDB libraries for LLVM $version" >&2; return 1;
+                    }
+                    library_package=$candidate
+                    package_version=${package_info#*$'\t'}
+                    ;;
+                "deinstall ok config-files"|"purge ok not-installed"|"unknown ok not-installed") ;;
+                *) echo "Unexpected LLDB library package status: $candidate: $package_status" >&2; return 1 ;;
+            esac
+        else
+            query_status=$?
+            if [[ $query_status -ne 1 || $package_info != "dpkg-query: no packages found matching $candidate" ]]; then
+                echo "Failed to query LLDB library package: $candidate" >&2
+                return 1
+            fi
+        fi
+    done
+    [[ -n $library_package ]] || {
+        echo "No installed LLDB library for LLVM $version" >&2; return 1;
+    }
     [[ $package_version =~ ^[0-9]+(:[0-9]+)?[0-9A-Za-z.+~:-]*$ ]] || {
         echo "Invalid installed LLDB library version: $package_version" >&2; return 1;
     }
@@ -61,7 +91,7 @@ install_private_lldb() (
                 -o Acquire::AllowWeakRepositories=false \
                 -o Acquire::AllowDowngradeToInsecureRepositories=false \
                 -o APT::Get::AllowUnauthenticated=false download \
-                "lldb-$version=$package_version" "python3-lldb-$version=$package_version" "liblldb-$version=$package_version"
+                "lldb-$version=$package_version" "python3-lldb-$version=$package_version" "$library_package=$package_version"
         )
         shopt -s nullglob
         packages=("$stage"/*.deb)
@@ -70,7 +100,7 @@ install_private_lldb() (
         for package in "${packages[@]}"; do
             package_name=$(dpkg-deb -f "$package" Package)
             package_arch=$(dpkg-deb -f "$package" Architecture)
-            [[ $package_name == "lldb-$version" || $package_name == "python3-lldb-$version" || $package_name == "liblldb-$version" ]] &&
+            [[ $package_name == "lldb-$version" || $package_name == "python3-lldb-$version" || $package_name == "$library_package" ]] &&
                 [[ -z ${seen[$package_name]:-} && ( $package_arch == "$architecture" || $package_arch == all ) ]] &&
                 [[ $(dpkg-deb -f "$package" Version) == "$package_version" ]] || {
                     echo "Unexpected LLDB package: $package" >&2; return 1;
