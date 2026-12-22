@@ -112,16 +112,16 @@ def remove_in_child(tree_fd, expected_mount):
     """Remove contents in a confined child, leaving the root for the parent."""
     pid = os.fork()
     if pid == 0:
+        exit_code = 72
         try:
             close_child_fds(tree_fd)
             confine_removals(tree_fd)
-        except BaseException:
-            os._exit(72)
-        try:
+            exit_code = 73
             remove_contents(tree_fd, expected_mount)
-        except BaseException:
-            os._exit(73)
-        os._exit(0)
+            exit_code = 0
+        finally:
+            # Always terminate the child without unwinding into the parent code.
+            os._exit(exit_code)
     try:
         _, status = os.waitpid(pid, 0)
     except BaseException:
@@ -134,6 +134,7 @@ def remove_in_child(tree_fd, expected_mount):
             try:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
+                # The child has already exited and can be reaped below.
                 pass
             os.waitpid(pid, 0)
         raise
@@ -328,6 +329,7 @@ def open_state():
             os.mkdir(name, 0o700, dir_fd=parent)
             os.fsync(parent)
         except FileExistsError:
+            # A concurrent creator may have created it. Validate it after opening.
             pass
         fd = os.open(name, flags, dir_fd=parent)
         try:
@@ -355,6 +357,7 @@ def write_record(state, name, document):
         try:
             os.unlink(temporary, dir_fd=state)
         except FileNotFoundError:
+            # The temporary record may already have been renamed.
             pass
 
 

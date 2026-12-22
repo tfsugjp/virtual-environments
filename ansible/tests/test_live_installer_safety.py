@@ -161,7 +161,7 @@ class LiveInstallerSafety(unittest.TestCase):
             env["PATH"] = str(root) + os.pathsep + os.environ["PATH"]
             command = [
                 "bash", "-c",
-                'source "$1"; apt-get() { command apt-get "$@"; }; '
+                'source "$1"; apt-get() { command apt-get "$@"; }; ' +
                 'install_live_apt_packages -o APT::Install-Recommends=false -- example-package',
                 "--", str(INSTALL_HELPER),
             ]

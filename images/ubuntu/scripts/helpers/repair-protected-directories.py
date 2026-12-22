@@ -128,6 +128,7 @@ def open_state(create=False):
                 os.mkdir(name, mode=0o700, dir_fd=parent_fd)
                 os.fsync(parent_fd)
             except FileExistsError:
+                # A concurrent creator may have created it. Validate it after opening.
                 pass
         with open_directory(STATE_DIR) as (fd, _):
             if stat.S_IMODE(os.fstat(fd).st_mode) != 0o700:
@@ -156,6 +157,7 @@ def save_record(fd, name, entries):
         try:
             os.unlink(temp_name, dir_fd=fd)
         except FileNotFoundError:
+            # The temporary record may already have been renamed.
             pass
 
 

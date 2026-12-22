@@ -7,8 +7,7 @@ from pathlib import Path
 import stat
 import sys
 import tempfile
-import unittest
-from unittest import mock
+import unittest.mock
 
 import yaml
 
@@ -101,10 +100,10 @@ class ProtectedDirectoryRepair(unittest.TestCase):
         self.fs = FixtureOS()
         allowed = frozenset(map(str, (self.opt, self.cache, self.share)))
         for patcher in (
-            mock.patch.object(REPAIR, "os", self.fs),
-            mock.patch.object(REPAIR, "ALLOWED_PATHS", allowed),
-            mock.patch.object(REPAIR, "STATE_DIR", str(self.state)),
-            mock.patch.object(REPAIR, "read_mount_points", return_value={"/"}),
+            unittest.mock.patch.object(REPAIR, "os", self.fs),
+            unittest.mock.patch.object(REPAIR, "ALLOWED_PATHS", allowed),
+            unittest.mock.patch.object(REPAIR, "STATE_DIR", str(self.state)),
+            unittest.mock.patch.object(REPAIR, "read_mount_points", return_value={"/"}),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -122,7 +121,7 @@ class ProtectedDirectoryRepair(unittest.TestCase):
                 return os.stat_result(values)
             return info
 
-        patcher = mock.patch.object(REPAIR, "inspect_directory", side_effect=inspect_fixture)
+        patcher = unittest.mock.patch.object(REPAIR, "inspect_directory", side_effect=inspect_fixture)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -189,7 +188,7 @@ class ProtectedDirectoryRepair(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "root:root"):
             REPAIR.apply(self.paths(self.share))
         self.fs.groups.clear()
-        with mock.patch.object(REPAIR, "read_mount_points", return_value={"/", str(self.share)}):
+        with unittest.mock.patch.object(REPAIR, "read_mount_points", return_value={"/", str(self.share)}):
             with self.assertRaises(ValueError):
                 REPAIR.dry_run(self.paths(self.share))
         self.share.chmod(0o700)
@@ -205,7 +204,7 @@ class ProtectedDirectoryRepair(unittest.TestCase):
                 raise OSError("simulated chmod failure")
             change_mode(fd, mode)
 
-        with mock.patch.object(REPAIR, "change_mode", side_effect=fail_cache):
+        with unittest.mock.patch.object(REPAIR, "change_mode", side_effect=fail_cache):
             with self.assertRaisesRegex(ValueError, "prior changes were restored"):
                 REPAIR.apply(self.paths(self.opt, self.cache))
         self.assertEqual(self.mode(self.opt), 0o777)

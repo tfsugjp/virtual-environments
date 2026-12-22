@@ -12,8 +12,7 @@ import stat
 import sys
 import tempfile
 from types import SimpleNamespace
-import unittest
-from unittest import mock
+import unittest.mock
 
 
 HELPER = (Path(__file__).resolve().parents[2]
@@ -63,13 +62,13 @@ class ManagedTreeReset(unittest.TestCase):
         self.outside = self.root / "outside"
         self.outside.mkdir()
         for patcher in (
-            mock.patch.object(RESET, "ALLOWED_PATHS", frozenset((str(self.tree),))),
-            mock.patch.object(RESET, "STATE_DIR", str(self.state)),
-            mock.patch.object(RESET, "mount_points", return_value={"/"}),
-            mock.patch.object(RESET.os, "geteuid", return_value=0),
+            unittest.mock.patch.object(RESET, "ALLOWED_PATHS", frozenset((str(self.tree),))),
+            unittest.mock.patch.object(RESET, "STATE_DIR", str(self.state)),
+            unittest.mock.patch.object(RESET, "mount_points", return_value={"/"}),
+            unittest.mock.patch.object(RESET.os, "geteuid", return_value=0),
             # Exercise the traversal and journal without changing the test
             # process's sandbox or relying on the kernel's LSM configuration.
-            mock.patch.object(RESET, "remove_in_child", side_effect=RESET.remove_contents),
+            unittest.mock.patch.object(RESET, "remove_in_child", side_effect=RESET.remove_contents),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -83,7 +82,7 @@ class ManagedTreeReset(unittest.TestCase):
             if path != str(self.root.parent) and info.st_mode & 0o022:
                 raise ValueError(f"Writable ancestor: {path}")
 
-        patcher = mock.patch.object(RESET, "check_ancestor", side_effect=fixture_ancestor)
+        patcher = unittest.mock.patch.object(RESET, "check_ancestor", side_effect=fixture_ancestor)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -121,7 +120,7 @@ class ManagedTreeReset(unittest.TestCase):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(RESET.main(args), 1)
                 self.assertTrue(self.tree.exists())
-        with mock.patch.object(RESET.os, "geteuid", return_value=1000):
+        with unittest.mock.patch.object(RESET.os, "geteuid", return_value=1000):
             with self.assertRaisesRegex(ValueError, "requires root"):
                 RESET.remove(str(self.tree))
         self.assertFalse(self.state.exists())
@@ -139,7 +138,7 @@ class ManagedTreeReset(unittest.TestCase):
         self.tree.mkdir()
         nested = self.tree / "managed"
         nested.mkdir()
-        with mock.patch.object(RESET, "ALLOWED_PATHS", frozenset((str(nested),))):
+        with unittest.mock.patch.object(RESET, "ALLOWED_PATHS", frozenset((str(nested),))):
             self.tree.rename(self.root / "old")
             self.tree.symlink_to(self.root / "old", target_is_directory=True)
             with self.assertRaises(OSError):
@@ -147,7 +146,7 @@ class ManagedTreeReset(unittest.TestCase):
 
     def test_mounts_and_special_files_are_rejected_before_removal(self):
         (self.tree / "keep").write_text("unchanged", encoding="utf-8")
-        with mock.patch.object(RESET, "mount_points", return_value={"/", str(self.tree / "mount")}):
+        with unittest.mock.patch.object(RESET, "mount_points", return_value={"/", str(self.tree / "mount")}):
             with self.assertRaisesRegex(ValueError, "Mount in managed tree"):
                 RESET.remove(str(self.tree))
         os.mkfifo(self.tree / "pipe")
@@ -165,7 +164,7 @@ class ManagedTreeReset(unittest.TestCase):
             path = os.readlink(f"/proc/self/fd/{fd}")
             return -1 if path == str(child) else original_mount_id(fd)
 
-        with mock.patch.object(RESET, "mount_id", side_effect=changed_mount):
+        with unittest.mock.patch.object(RESET, "mount_id", side_effect=changed_mount):
             with self.assertRaisesRegex(ValueError, "mount boundary"):
                 RESET.remove(str(self.tree))
         self.assertTrue(child.exists())
@@ -189,7 +188,7 @@ class ManagedTreeReset(unittest.TestCase):
             os.close(fd)
 
     def test_failure_leaves_a_recovery_record(self):
-        with mock.patch.object(RESET, "remove_in_child", side_effect=OSError("simulated failure")):
+        with unittest.mock.patch.object(RESET, "remove_in_child", side_effect=OSError("simulated failure")):
             with self.assertRaisesRegex(ValueError, "recovery record"):
                 RESET.remove(str(self.tree))
         records = list(self.state.glob("*.json"))
@@ -201,7 +200,7 @@ class ManagedTreeReset(unittest.TestCase):
 
     def test_confinement_failure_never_falls_back_to_unrestricted_removal(self):
         (self.tree / "keep").write_text("unchanged", encoding="utf-8")
-        with mock.patch.object(RESET, "remove_in_child", side_effect=ValueError("Landlock unavailable")):
+        with unittest.mock.patch.object(RESET, "remove_in_child", side_effect=ValueError("Landlock unavailable")):
             with self.assertRaisesRegex(ValueError, "recovery record"):
                 RESET.remove(str(self.tree))
         self.assertTrue((self.tree / "keep").exists())
@@ -209,7 +208,7 @@ class ManagedTreeReset(unittest.TestCase):
         self.assertEqual(record["status"], "failed")
 
     def test_landlock_setup_uses_only_remove_rights(self):
-        libc = mock.Mock()
+        libc = unittest.mock.Mock()
         results = iter((1, 45, 0, 0))
         calls = []
 
@@ -219,9 +218,9 @@ class ManagedTreeReset(unittest.TestCase):
 
         libc.syscall.side_effect = syscall
         libc.prctl.return_value = 0
-        with mock.patch.object(RESET.ctypes, "CDLL", return_value=libc), \
-                mock.patch.object(RESET.os, "uname", return_value=SimpleNamespace(machine="x86_64")), \
-                mock.patch.object(RESET.os, "close") as close:
+        with unittest.mock.patch.object(RESET.ctypes, "CDLL", return_value=libc), \
+                unittest.mock.patch.object(RESET.os, "uname", return_value=SimpleNamespace(machine="x86_64")), \
+                unittest.mock.patch.object(RESET.os, "close") as close:
             RESET.confine_removals(123)
         self.assertEqual([number for number, _ in calls], [444, 444, 445, 446])
         access = RESET.LANDLOCK_ACCESS_FS_REMOVE_DIR | RESET.LANDLOCK_ACCESS_FS_REMOVE_FILE
@@ -232,23 +231,23 @@ class ManagedTreeReset(unittest.TestCase):
         close.assert_called_once_with(45)
 
     def test_landlock_unavailable_fails_closed(self):
-        libc = mock.Mock()
+        libc = unittest.mock.Mock()
 
         def unavailable(*args):
             ctypes.set_errno(errno.ENOSYS)
             return -1
 
         libc.syscall.side_effect = unavailable
-        with mock.patch.object(RESET.ctypes, "CDLL", return_value=libc), \
-                mock.patch.object(RESET.os, "uname", return_value=SimpleNamespace(machine="x86_64")):
+        with unittest.mock.patch.object(RESET.ctypes, "CDLL", return_value=libc), \
+                unittest.mock.patch.object(RESET.os, "uname", return_value=SimpleNamespace(machine="x86_64")):
             with self.assertRaises(OSError) as error:
                 RESET.confine_removals(123)
         self.assertEqual(error.exception.errno, errno.ENOSYS)
         libc.prctl.assert_not_called()
 
     def test_child_closes_all_inherited_descriptors_except_tree(self):
-        with mock.patch.object(RESET.os, "listdir", return_value=["0", "1", "2", "7", "8"]), \
-                mock.patch.object(RESET.os, "close") as close:
+        with unittest.mock.patch.object(RESET.os, "listdir", return_value=["0", "1", "2", "7", "8"]), \
+                unittest.mock.patch.object(RESET.os, "close") as close:
             RESET.close_child_fds(7)
         self.assertEqual([call.args[0] for call in close.call_args_list], [0, 1, 2, 8])
 
@@ -314,9 +313,9 @@ class ManagedTreeReset(unittest.TestCase):
         self.assertEqual(list(self.outside.iterdir()), [])
 
     def test_ancestor_requires_root_ownership_protection_and_no_acl(self):
-        info = mock.Mock(st_mode=stat.S_IFDIR | 0o755, st_uid=0, st_gid=0)
-        with mock.patch.object(RESET.os, "fstat", return_value=info), \
-                mock.patch.object(RESET.os, "listxattr", return_value=[]) as xattrs:
+        info = unittest.mock.Mock(st_mode=stat.S_IFDIR | 0o755, st_uid=0, st_gid=0)
+        with unittest.mock.patch.object(RESET.os, "fstat", return_value=info), \
+                unittest.mock.patch.object(RESET.os, "listxattr", return_value=[]) as xattrs:
             CHECK_ANCESTOR(42, "/fixture")
             info.st_uid = 1000
             with self.assertRaisesRegex(ValueError, "Unprotected ancestor"):

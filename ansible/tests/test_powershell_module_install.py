@@ -1,6 +1,5 @@
 """Check PowerShell module installation decisions with isolated fixtures."""
 
-import json
 import os
 from pathlib import Path
 import shutil
