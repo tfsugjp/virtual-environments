@@ -5,7 +5,7 @@
 - 状態: 承認済み
 - 所有者: 不明
 - 作成日: 2026-12-21
-- 最終更新日: 2026-12-21
+- 最終更新日: 2026-12-22
 - 文書の承認: Codex の会話で承認された Issue #22 の計画、2026-12-21
 - 関連文書: `docs/ansible-migration.md`
 
@@ -29,6 +29,13 @@ Ubuntu 24.04 と 26.04 は構築ロールを共有する。既存のスクリプ
 
 特権ツールは `/opt/runner-provisioning` に配置し、`/usr/local/bin` と `/usr/local/sbin` を特権探索先から除外する。両ディレクトリの無関係な項目は保持する。
 
+Miniconda の初期構築では、インストーラーのパッケージキャッシュを同じファイルシステム上の root 専用隔離領域に保持する。
+一部のパッケージリンクは依存パッケージが実行環境に配置された後に解決する。
+移動前にキャッシュの識別情報を記録して照合し、実行環境を保護ツリー検査で検証する。
+検証に失敗した場合は、記録した識別情報が一致するときにキャッシュを復元し、処理記録を保持する。
+隔離内容は実行も削除もせず復旧用に保持する。
+既存キャッシュは記録した識別情報の明示承認後にのみ採用する。
+
 明示的に承認された稼働中ホストの再構築では、管理対象の `/opt/hostedtoolcache`、`/opt/actionarchivecache`、`/imagegeneration`、`/usr/local/.ghcup`、`/usr/local/share/vcpkg`、`/usr/local/lib/android` のみを削除し、信頼できる配布元から再構築する。既存ツールの内容はバックアップしない。再構築に失敗した場合は対象ランナーを停止したまま、再開用の保守記録とログを保持する。Ubuntu 24.04 の PowerShell 7.7 から 7.6 への変更は、APT の事前検査で他パッケージの変更や削除がない場合に限り許可する。他のログと一時ファイルを保持し、必要時のみ再起動する。ジョブ終了後に順次処理し、検証成功後に元のサービス状態へ戻す。
 
 ## 影響と見直し条件
@@ -41,6 +48,7 @@ Ubuntu 24.04 と 26.04 は構築ロールを共有する。既存のスクリプ
 | ---- | ------ | ------------ | -------- | ---------- | -------------- |
 | S1 | Understanding privilege escalation: become | <https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_privilege_escalation.html> | 2026-12-21 | 権限昇格と一時モジュールファイル | 特権実行パスの制限を支える |
 | S2 | ansible.builtin.reboot module | <https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/reboot_module.html> | 2026-12-21 | 再起動と接続確認 | 必要な再起動後の復帰確認を支える |
+| S3 | CLI options for constructor-generated installers | <https://conda.github.io/constructor/cli-options/> | 2026-12-22 | パッケージキャッシュの保持オプション | インストーラーのキャッシュ保持を説明する |
 
 ## 変更履歴
 
@@ -48,3 +56,4 @@ Ubuntu 24.04 と 26.04 は構築ロールを共有する。既存のスクリプ
 | ------ | ------------ | ------------ | ------ | ------ | ---------- |
 | 2026-12-21 | 初回 | 保護された配置と稼働中ホスト向けの構築 | 既存ホストに安全に再展開するため | S1、S2 | Codex の会話で Issue #22 の計画を承認 |
 | 2026-12-21 | 保護された配置と稼働中ホスト向けの構築 | 管理対象の再構築と特権探索先の分離 | 既存ツールの権限不整合への対応 | Issue #22 | Codex 会話で承認 |
+| 2026-12-22 | 保護された実行環境の検証 | Miniconda 初期構築キャッシュを root 専用領域に保持 | 分割パッケージのリンクはキャッシュ内で未解決になる場合があるため | S3、Issue #22 | Codex 会話で承認 |

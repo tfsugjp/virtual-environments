@@ -29,6 +29,13 @@ Keep privileged build scripts and caches in root-owned, non-writable directories
 
 Use `/opt/runner-provisioning` for privileged tool commands. Exclude `/usr/local/bin` and `/usr/local/sbin` from privileged search paths and preserve unrelated entries in those directories.
 
+For Miniconda bootstraps, preserve the installer package cache in a root-only quarantine on the same filesystem.
+Some package links resolve only after dependencies are installed into the active prefix.
+Record and verify the cache identity before moving it, then validate the active prefix with the protected-tree checker.
+If validation fails, restore the cache when its recorded identity still matches and retain the transaction record.
+Keep quarantined contents for recovery without executing or deleting them.
+Adopt an existing cache only after explicit approval of its recorded identity.
+
 For explicitly authorized live rebuilds, remove and recreate only the managed trees `/opt/hostedtoolcache`, `/opt/actionarchivecache`, `/imagegeneration`, `/usr/local/.ghcup`, `/usr/local/share/vcpkg`, and `/usr/local/lib/android` from trusted sources.
 Existing tool contents are not backed up.
 If rebuilding fails, keep affected runners stopped and retain the maintenance record and logs for a resumed rebuild.
@@ -46,6 +53,7 @@ The checks fail closed on unexpected ownership, links or permissions. Existing h
 | ---- | ------- | ----------- | ------------ | -------------------------- | ----------- |
 | S1 | Understanding privilege escalation: become | <https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_privilege_escalation.html> | 2026-12-21 | Privilege escalation and temporary module files | Supports restricting privileged execution paths |
 | S2 | ansible.builtin.reboot module | <https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/reboot_module.html> | 2026-12-21 | Reboot and connection verification | Supports waiting for a host after a required reboot |
+| S3 | CLI options for constructor-generated installers | <https://conda.github.io/constructor/cli-options/> | 2026-12-22 | Package cache retention option | Documents installer cache retention |
 
 ## Change History
 
@@ -54,3 +62,4 @@ The checks fail closed on unexpected ownership, links or permissions. Existing h
 | 2026-12-21 | Initial decision | Protected staging and live-host provisioning | Repeatable deployment on existing hosts | S1, S2 | Approved Issue #22 plan in Codex conversation |
 | 2026-12-21 | Protected staging and live-host provisioning | Managed tree rebuilds and isolated privileged search paths | Repair existing tool permission inconsistencies | Issue #22 | Approved in Codex conversation |
 | 2026-12-22 | Unchanged | Unchanged | Split long lines to satisfy Markdown lint | None | Approved in Codex conversation |
+| 2026-12-22 | Protected prefix validation | Retain Miniconda bootstrap caches in root-only quarantine | Split-package links can be unresolved in the cache | S3, Issue #22 | Approved in Codex conversation |
