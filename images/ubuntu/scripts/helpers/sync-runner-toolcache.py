@@ -104,7 +104,33 @@ def map_link(target, parent, path, uid, source_root, layout):
     return target
 
 
-def inspect_source(fd, parts, uid, device, files, digest, source_root, layout):
+def fingerprint_file(parent, name, info, uid, device, digest):
+    """Hash a protected file without following links or accepting a changing file."""
+    source = os.open(name, FILE_FLAGS, dir_fd=parent)
+    try:
+        opened = os.fstat(source)
+        check_source(opened, name, uid, device)
+        expected = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
+        if (identity(opened) != identity(info) or not stat.S_ISREG(opened.st_mode)
+                or (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns, opened.st_mode) != expected):
+            raise ValueError(f"Source file changed: {name}")
+        digest.update(f"{opened.st_size}\0".encode())
+        size = 0
+        while True:
+            block = os.read(source, 1024 * 1024)
+            if not block:
+                break
+            size += len(block)
+            digest.update(block)
+        after = os.fstat(source)
+        if (size != opened.st_size
+                or (after.st_size, after.st_mtime_ns, after.st_ctime_ns, after.st_mode) != expected):
+            raise ValueError(f"Source file changed while fingerprinting: {name}")
+    finally:
+        os.close(source)
+
+
+def inspect_source(fd, parts, uid, device, files, digest, source_root, layout, contents=False):
     """Validate and fingerprint the protected tree without following links."""
     check_source(os.fstat(fd), "/".join(parts) or ".", uid, device)
     for name in sorted(os.listdir(fd)):
@@ -119,13 +145,15 @@ def inspect_source(fd, parts, uid, device, files, digest, source_root, layout):
             try:
                 if identity(os.fstat(child)) != identity(info):
                     raise ValueError(f"Source directory changed: {path}")
-                inspect_source(child, (*parts, name), uid, device, files, digest, source_root, layout)
+                inspect_source(child, (*parts, name), uid, device, files, digest, source_root, layout, contents)
             finally:
                 os.close(child)
         elif stat.S_ISREG(info.st_mode):
             files.add(identity(info))
-            # Metadata fingerprint avoids reading multi-gigabyte SDKs on every run.
-            digest.update(f"{info.st_size}:{info.st_mtime_ns}\0".encode())
+            if contents:
+                fingerprint_file(fd, name, info, uid, device, digest)
+            else:
+                digest.update(f"{info.st_size}:{info.st_mtime_ns}\0".encode())
         elif stat.S_ISLNK(info.st_mode):
             target = os.readlink(name, dir_fd=fd)
             map_link(target, "/".join(parts), path, uid, source_root, layout)
@@ -483,7 +511,8 @@ def sync_snapshot(source, destination, stage, source_root, runtime_root, uid, de
         os.close(payload)
     # Check again before publishing in case a protected source changed during copying.
     new_digest = hashlib.sha256()
-    inspect_source(source, (), uid, device, set(), new_digest, source_root, "snapshot")
+    inspect_source(source, (), uid, device, set(), new_digest, source_root, "snapshot",
+                   contents=not identity_file)
     if new_digest.hexdigest() != digest:
         raise ValueError("Protected source changed during snapshot copy")
     if identity_file and read_identity_file(source, identity_file, uid, device) != snapshot_id:
@@ -514,7 +543,10 @@ def sync_tree(source, destination, source_uid=0, destination_uid=0, layout="tool
             if has_extended_acl(destination_fd):
                 raise ValueError("Runtime directory must not have an extended ACL")
             files, digest = set(), hashlib.sha256()
-            inspect_source(source_fd, (), source_uid, src_info.st_dev, files, digest, source, layout)
+            # Snapshot identity follows the installed contents. Installers can
+            # touch files without changing their contents on every invocation.
+            inspect_source(source_fd, (), source_uid, src_info.st_dev, files, digest, source, layout,
+                           contents=layout == "snapshot" and not identity_file)
             if layout == "toolcache":
                 validate_toolcache(source_fd, source, source_uid, files)
             old_umask = os.umask(0o007)

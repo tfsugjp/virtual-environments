@@ -291,6 +291,68 @@ class RuntimeToolcacheSync(unittest.TestCase):
         self.assertEqual((second / "bin" / "tool").read_text(), "second release")
         self.assertEqual((first / "bin" / "tool").read_text(), "runner changes")
 
+    def test_snapshot_ignores_timestamps_but_detects_same_size_content_changes(self):
+        source_file = self.source / "tool"
+        source_file.write_text("first")
+        first = Path(self.sync(layout="snapshot"))
+        original = source_file.stat()
+        os.utime(source_file, ns=(original.st_atime_ns, original.st_mtime_ns + 2_000_000_000))
+        self.assertEqual(Path(self.sync(layout="snapshot")), first)
+
+        touched = source_file.stat()
+        source_file.write_text("other")
+        os.utime(source_file, ns=(touched.st_atime_ns, touched.st_mtime_ns))
+        second = Path(self.sync(layout="snapshot"))
+        self.assertNotEqual(second, first)
+        self.assertEqual((first / "tool").read_text(), "first")
+        self.assertEqual((second / "tool").read_text(), "other")
+
+    def test_snapshot_rejects_content_changed_during_copy(self):
+        source_file = self.source / "tool"
+        source_file.write_text("first")
+        original = source_file.stat()
+        copy_directory = SYNC.copy_directory
+
+        def copy_then_change(*args, **kwargs):
+            copy_directory(*args, **kwargs)
+            source_file.write_text("other")
+            os.utime(source_file, ns=(original.st_atime_ns, original.st_mtime_ns))
+
+        with mock.patch.object(SYNC, "copy_directory", side_effect=copy_then_change):
+            with self.assertRaisesRegex(ValueError, "changed during snapshot copy"):
+                self.sync(layout="snapshot")
+        self.assertEqual(list(self.runtime.iterdir()), [])
+
+    def test_snapshot_fingerprint_does_not_follow_replaced_file(self):
+        source_file = self.source / "tool"
+        source_file.write_text("first")
+        outside = self.root / "outside"
+        outside.write_text("private")
+        real_open = os.open
+
+        def replace_before_open(path, flags, *args, **kwargs):
+            if path == "tool" and kwargs.get("dir_fd") is not None:
+                source_file.unlink()
+                source_file.symlink_to(outside)
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(SYNC.os, "open", side_effect=replace_before_open):
+            with self.assertRaises(OSError):
+                self.sync(layout="snapshot")
+        self.assertEqual(outside.read_text(), "private")
+        self.assertEqual(list(self.runtime.iterdir()), [])
+
+    def test_identity_file_and_toolcache_keep_metadata_fingerprints(self):
+        (self.source / ".build-id").write_text("a" * 64 + "\n")
+        (self.source / "tool").write_text("first")
+        with mock.patch.object(SYNC, "fingerprint_file", side_effect=AssertionError("unexpected content read")):
+            self.assertEqual(Path(self.sync(layout="snapshot", identity_file=".build-id")).name, "a" * 64)
+        (self.source / ".build-id").unlink()
+        (self.source / "tool").unlink()
+        self.version()
+        with mock.patch.object(SYNC, "fingerprint_file", side_effect=AssertionError("unexpected content read")):
+            self.assertEqual(self.sync(), {"published": 1, "existing": 0})
+
     def test_snapshot_maps_internal_absolute_links(self):
         target = self.source / "bin" / "tool"
         target.parent.mkdir()
