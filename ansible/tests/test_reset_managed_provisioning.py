@@ -288,7 +288,8 @@ class ManagedTreeReset(unittest.TestCase):
                 except OSError as error:
                     os._exit(0 if error.errno in (errno.EACCES, errno.EPERM) else 3)
                 os._exit(4)
-            except BaseException:
+            finally:
+                # Terminate the child if setup or the probe raises.
                 os._exit(5)
         os.close(ready_write)
         os.close(go_read)
