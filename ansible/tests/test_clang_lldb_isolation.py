@@ -3,12 +3,28 @@
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 BUILD = Path(__file__).resolve().parents[2] / "images/ubuntu/scripts/build"
+
+
+def has_protected_root():
+    if not sys.platform.startswith("linux") or os.geteuid() != 0:
+        return False
+    try:
+        for path in (Path("/"), Path("/root")):
+            info = path.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+                    or "system.posix_acl_default" in os.listxattr(path)):
+                return False
+    except OSError:
+        return False
+    return True
 
 
 @unittest.skipUnless(os.name == "posix" and all(shutil.which(cmd) for cmd in
@@ -33,12 +49,22 @@ class ClangLldbIsolationTests(unittest.TestCase):
                 self.exercise_private_lldb("16", library)
 
     def test_private_lldb_rejects_unexpected_dual_layouts(self):
-        for layout in ("extra-module", "dist-link", "site-link", "library-link", "dist-init"):
+        for layout in ("extra-module", "dist-link", "site-link", "library-link", "dist-init",
+                       "extra-dist", "llvm-link", "dist-regular", "argdumper-link", "global-link"):
             with self.subTest(layout=layout):
                 self.exercise_private_lldb("16", "t64", layout=layout)
 
     def test_private_lldb_rejects_internal_module_symlink(self):
         self.exercise_private_lldb("20", layout="extra-link")
+
+    def test_private_lldb_rejects_changed_installed_links(self):
+        for layout in ("installed-native", "installed-argdumper", "installed-global"):
+            with self.subTest(layout=layout):
+                self.exercise_private_lldb("16", "t64", layout=layout)
+
+    @unittest.skipUnless(has_protected_root(), "requires Linux root and a protected /root")
+    def test_private_lldb_with_real_staged_tree_checker(self):
+        self.exercise_private_lldb("16", "t64", real_checker=True)
 
     def test_private_lldb_rejects_invalid_python_verification(self):
         for validation in ("failure", "wrong-major", "wrong-path", "embedded", "duplicate", "malformed"):
@@ -46,22 +72,26 @@ class ClangLldbIsolationTests(unittest.TestCase):
                 self.exercise_private_lldb("20", validation=validation)
 
     def exercise_private_lldb(self, major, library="old", status="install ok installed",
-                              layout="normal", validation="success"):
+                              layout="normal", validation="success", real_checker=False):
         source = (BUILD / "install-clang.sh").read_text(encoding="utf-8")
         body = source.split("install_private_lldb() (\n", 1)[1].split("\n)\n", 1)[0]
-        version = f"1:{major}.1.8-2ubuntu8"
+        release = {"16": "16.0.6", "17": "17.0.6", "18": "18.1.3"}.get(major, f"{major}.1.8")
+        version = f"1:{release}-2ubuntu8"
         library_name = f"liblldb-{major}" + ("t64" if library == "t64" else "")
         dual_layout = major in ("16", "17", "18")
         architecture = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
         multiarch = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}.get(architecture)
         if dual_layout and not multiarch:
             self.skipTest("requires amd64 or arm64")
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir="/root" if real_checker else None) as temp:
             root = Path(temp)
             packages = root / "packages"
             packages.mkdir()
             prefix = root / "prefix"
             (prefix / "bin").mkdir(parents=True)
+            if real_checker:
+                prefix.chmod(0o755)
+                (prefix / "bin").chmod(0o755)
             for name in (f"lldb-{major}", f"python3-lldb-{major}", library_name):
                 package = root / name
                 (package / "DEBIAN").mkdir(parents=True)
@@ -93,6 +123,10 @@ class ClangLldbIsolationTests(unittest.TestCase):
                         "esac\n", encoding="utf-8",
                     )
                     binary.chmod(0o755)
+                    if dual_layout:
+                        argdumper = binary.parent / "lldb-argdumper"
+                        argdumper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                        argdumper.chmod(0o755)
                     doc = package / f"usr/share/doc/lldb-{major}"
                     doc.mkdir(parents=True)
                     (doc / "changelog.Debian.gz").symlink_to(f"../libllvm{major}/changelog.Debian.gz")
@@ -111,8 +145,24 @@ class ClangLldbIsolationTests(unittest.TestCase):
                         (dist / "_lldb.so").symlink_to(
                             "wrong" if layout == "dist-link" else
                             f"../../../../../{multiarch}/liblldb-{major}.so.1")
+                        llvm_target = f"../../../../../{multiarch}/libLLVM-{release}.so.1"
+                        (dist / f"libLLVM-{major}.so.1").symlink_to(
+                            "wrong" if layout == "llvm-link" else llvm_target)
+                        (dist / f"libLLVM-{release}.so.1").symlink_to(llvm_target)
+                        if layout == "extra-dist":
+                            (dist / ".unexpected").write_text("keep", encoding="utf-8")
+                        if layout == "dist-regular":
+                            (dist / "_lldb.so").unlink()
+                            (dist / "_lldb.so").write_text("keep", encoding="utf-8")
                         (module / f"_lldb.cpython-312-{multiarch}.so").symlink_to(
                             "wrong" if layout == "site-link" else "../../../liblldb.so")
+                        (module / "lldb-argdumper").symlink_to(
+                            "wrong" if layout == "argdumper-link" else "../../../../bin/lldb-argdumper")
+                        global_link = package / "usr/lib/python3/dist-packages/lldb"
+                        global_link.parent.mkdir(parents=True)
+                        global_link.symlink_to(
+                            "wrong" if layout == "global-link" else
+                            f"../../llvm-{major}/lib/python3/dist-packages/lldb")
                         if layout == "extra-module":
                             (base / "python3.13/site-packages/lldb").mkdir(parents=True)
                         if layout == "dist-init":
@@ -140,10 +190,18 @@ class ClangLldbIsolationTests(unittest.TestCase):
                     link.parent.mkdir(parents=True)
                     link.symlink_to("wrong" if layout == "library-link" else
                                     f"../../{multiarch}/liblldb-{major}.so.1")
+                if real_checker:
+                    # The real checker requires protected modes regardless of the caller's umask.
+                    for directory, dirs, files in os.walk(package, followlinks=False):
+                        for path in (Path(directory), *(Path(directory) / n for n in dirs + files)):
+                            if not path.is_symlink():
+                                mode = 0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644
+                                path.chmod(mode)
                 subprocess.run(["dpkg-deb", "--build", str(package), str(packages / f"{name}.deb")],
                                check=True, capture_output=True)
             shell = """
 set -e
+umask 022
 PROVISIONING_PREFIX="$TEST_ROOT/prefix"
 HELPER_SCRIPTS="$TEST_ROOT/helpers"
 dpkg-query() {
@@ -186,19 +244,42 @@ apt-get() {
     cp "$TEST_ROOT"/packages/*.deb .
 }
 create_build_toolcache_stage() { mktemp -d "$TEST_ROOT/stage.XXXXXXXX"; }
-validate_build_toolcache_stage() { :; }
-publish_provisioning_tree() { mv "$2" "$PROVISIONING_PREFIX/$3"; }
+validate_build_toolcache_stage() {
+    if [[ $TEST_REAL_CHECKER == 1 && ( -e $2 || -L $2 ) ]]; then
+        /usr/bin/python3 -I "$TEST_CHECKER" "$2" || return 1
+    fi
+}
+publish_provisioning_tree() {
+    if [[ $TEST_REAL_CHECKER == 1 ]]; then
+        /usr/bin/python3 -I "$TEST_CHECKER" --staged-tree "$2" "/opt/runner-provisioning/$3" || return 1
+    fi
+    mv "$2" "$PROVISIONING_PREFIX/$3"
+}
 link_provisioning_tool() { ln -sfn "$1" "$PROVISIONING_PREFIX/bin/$2"; }
 install_private_lldb() (
 """ + body + """
 )
 install_private_lldb "$TEST_MAJOR"
+site="$PROVISIONING_PREFIX/lldb-$TEST_MAJOR/usr/lib/llvm-$TEST_MAJOR/lib/python3.12/site-packages/lldb"
+global="$PROVISIONING_PREFIX/lldb-$TEST_MAJOR/usr/lib/python3/dist-packages/lldb"
+case "$TEST_LAYOUT" in
+    installed-native) ln -sfn wrong "$site"/_lldb.cpython-*.so ;;
+    installed-argdumper) ln -sfn wrong "$site/lldb-argdumper" ;;
+    installed-global) ln -sfn wrong "$global" ;;
+esac
 install_private_lldb "$TEST_MAJOR"
 """
             result = subprocess.run(["bash", "-c", shell], env=dict(
                 os.environ, TEST_ROOT=temp, TEST_MAJOR=major, TEST_PACKAGE_VERSION=version,
-                TEST_LIBRARY=library, TEST_STATUS=status, TEST_POISON="must-not-reach-lldb"),
+                TEST_LIBRARY=library, TEST_STATUS=status, TEST_LAYOUT=layout, TEST_POISON="must-not-reach-lldb",
+                TEST_REAL_CHECKER=str(int(real_checker)),
+                TEST_CHECKER=str(BUILD.parent / "helpers/check-build-toolcache.py")),
                                     text=True, capture_output=True, check=False)
+            if layout.startswith("installed-"):
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue((prefix / f"lldb-{major}").exists())
+                self.assertEqual((root / "downloads").read_text(encoding="utf-8"), "download\n")
+                return
             if layout != "normal":
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse((prefix / f"lldb-{major}").exists())

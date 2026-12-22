@@ -82,29 +82,28 @@ install_private_lldb() (
     }
     select_lldb_python_dir() {
         local root=$1 phase=$2 base site= dist multiarch abi native expected
-        local -a directories
+        local llvm_release global global_target argument argument_target entry target
+        local -a directories entries
         base="$root/usr/lib/llvm-$version/lib"
         mapfile -t directories < <(find "$base" \( -type d -o -type l \) \
             \( -path '*/site-packages/lldb' -o -path '*/dist-packages/lldb' \) -print)
-        if (( ${#directories[@]} == 1 )); then
-            site=${directories[0]}
-            [[ $site == "$base/"* && ${site#"$base/"} =~ ^python3[.][0-9]+/(site|dist)-packages/lldb$ &&
-               $(realpath -e -- "$site") == "$site" && ! -L $site/native ]] || {
-                echo "Unexpected LLDB Python layout: $site" >&2; return 1;
-            }
-        elif [[ $version =~ ^(16|17|18)$ ]] && (( ${#directories[@]} == 2 )); then
-            # Ubuntu 24.04 includes a second, unversioned dist-packages directory.
-            # The versioned site-packages directory contains the Python module.
+        if [[ $version =~ ^(16|17|18)$ ]]; then
             dist="$base/python3/dist-packages/lldb"
-            for native in "${directories[@]}"; do
-                if [[ $native != "$dist" ]]; then site=$native; fi
-            done
+            if [[ $phase == staged ]] && (( ${#directories[@]} == 2 )); then
+                for native in "${directories[@]}"; do
+                    if [[ $native != "$dist" ]]; then site=$native; fi
+                done
+                [[ ${directories[0]} == "$dist" || ${directories[1]} == "$dist" ]] || return 1
+            elif [[ $phase == installed ]] && (( ${#directories[@]} == 1 )); then
+                site=${directories[0]}
+                [[ ! -e $dist && ! -L $dist ]] || return 1
+            else
+                echo "Unexpected LLDB Python layouts for LLVM $version" >&2; return 1
+            fi
             [[ -n $site && $site == "$base/"* &&
                ${site#"$base/"} =~ ^python3[.][0-9]+/site-packages/lldb$ &&
-               ( ${directories[0]} == "$dist" || ${directories[1]} == "$dist" ) &&
-               $(realpath -e -- "$site") == "$site" && $(realpath -e -- "$dist") == "$dist" &&
-               -f $site/__init__.py && ! -L $site/__init__.py &&
-               ! -e $dist/__init__.py && ! -L $dist/__init__.py && ! -L $site/native ]] || {
+               $(realpath -e -- "$site") == "$site" &&
+               -f $site/__init__.py && ! -L $site/__init__.py && ! -L $site/native ]] || {
                 echo "Unexpected LLDB Python layouts for LLVM $version" >&2; return 1;
             }
             case $(dpkg --print-architecture) in
@@ -116,24 +115,70 @@ install_private_lldb() (
             abi=${site#"$base/python3."}
             abi=${abi%%/*}
             native="$site/_lldb.cpython-3${abi}-$multiarch.so"
+            argument="$site/lldb-argdumper"
+            argument_target="$root/usr/lib/llvm-$version/bin/lldb-argdumper"
+            global="$root/usr/lib/python3/dist-packages/lldb"
+            global_target="../../llvm-$version/lib/${site#"$base/"}"
             [[ -f $expected && ! -L $expected && $(realpath -e -- "$expected") == "$expected" &&
-               -L $dist/_lldb.so && $(readlink -- "$dist/_lldb.so") == "../../../../../$multiarch/liblldb-$version.so.1" &&
                -L $base/liblldb.so.1 && $(readlink -- "$base/liblldb.so.1") == "../../$multiarch/liblldb-$version.so.1" &&
-               $(realpath -e -- "$dist/_lldb.so") == "$expected" &&
-               $(realpath -e -- "$base/liblldb.so.1") == "$expected" && -L $native ]] || {
+               $(realpath -e -- "$base/liblldb.so.1") == "$expected" && -L $native &&
+               -f $argument_target && ! -L $argument_target &&
+               $(realpath -e -- "$argument_target") == "$argument_target" &&
+               -L $argument && $(readlink -- "$argument") == ../../../../bin/lldb-argdumper &&
+               $(realpath -e -- "$argument") == "$argument_target" &&
+               -L $global && $(realpath -e -- "${global%/*}") == "${global%/*}" ]] || {
                 echo "Unexpected LLDB native library layout for LLVM $version" >&2; return 1;
             }
             if [[ $phase == staged ]]; then
-                [[ $(readlink -- "$native") == ../../../liblldb.so ]] || {
-                    echo "Unexpected LLDB native binding: $native" >&2; return 1;
+                # The duplicate Ubuntu dist-packages directory contains links
+                # to libLLVM from a separate package. Keep only the site module.
+                llvm_release=${package_version#*:}
+                llvm_release=${llvm_release%%-*}
+                [[ $llvm_release =~ ^$version[.][0-9]+[.][0-9]+$ &&
+                   $(realpath -e -- "$dist") == "$dist" &&
+                   $(readlink -- "$native") == ../../../liblldb.so &&
+                   $(readlink -- "$global") == "../../llvm-$version/lib/python3/dist-packages/lldb" &&
+                   $(realpath -e -- "$global") == "$dist" ]] || {
+                    echo "Unexpected staged LLDB Python layout for LLVM $version" >&2; return 1;
                 }
+                mapfile -d '' -t entries < <(find "$dist" -mindepth 1 -maxdepth 1 -print0)
+                (( ${#entries[@]} == 3 )) || {
+                    echo "Unexpected LLDB dist-packages entries for LLVM $version" >&2; return 1;
+                }
+                for entry in "${entries[@]}"; do
+                    case ${entry##*/} in
+                        _lldb.so) target="../../../../../$multiarch/liblldb-$version.so.1" ;;
+                        "libLLVM-$version.so.1"|"libLLVM-$llvm_release.so.1")
+                            target="../../../../../$multiarch/libLLVM-$llvm_release.so.1" ;;
+                        *) echo "Unexpected LLDB dist-packages entry: $entry" >&2; return 1 ;;
+                    esac
+                    [[ -L $entry && $(readlink -- "$entry") == "$target" ]] || {
+                        echo "Unexpected LLDB dist-packages link: $entry" >&2; return 1;
+                    }
+                    if [[ ${entry##*/} == _lldb.so ]]; then
+                        [[ $(realpath -e -- "$entry") == "$expected" ]] || return 1
+                    fi
+                done
                 ln -sfn -- ../../../liblldb.so.1 "$native" || return 1
+                ln -sfn -- "$global_target" "$global" || return 1
+                for entry in "${entries[@]}"; do
+                    rm -- "$entry" || return 1
+                done
+                rmdir -- "$dist" || return 1
             else
                 [[ $(readlink -- "$native") == ../../../liblldb.so.1 &&
-                   $(realpath -e -- "$native") == "$expected" ]] || {
+                   $(realpath -e -- "$native") == "$expected" &&
+                   $(readlink -- "$global") == "$global_target" &&
+                   $(realpath -e -- "$global") == "$site" ]] || {
                     echo "Unexpected installed LLDB native binding: $native" >&2; return 1;
                 }
             fi
+        elif (( ${#directories[@]} == 1 )); then
+            site=${directories[0]}
+            [[ $site == "$base/"* && ${site#"$base/"} =~ ^python3[.][0-9]+/(site|dist)-packages/lldb$ &&
+               $(realpath -e -- "$site") == "$site" && ! -L $site/native ]] || {
+                echo "Unexpected LLDB Python layout: $site" >&2; return 1;
+            }
         else
             echo "Expected an unambiguous LLDB Python module for LLVM $version" >&2
             return 1
