@@ -18,13 +18,21 @@ The `live_host_provisioning=true` option preserves unrelated logs and temporary 
 
 Use an Ansible controller with the repository, the required collections, SSH access to the selected host and working sudo escalation. Set `INVENTORY` to the absolute path of the approved inventory and `HOST_2404` and `HOST_2604` to single inventory aliases. Keep credentials and host addresses in the private inventory or secret store.
 
-Before each host, confirm its release, free space, current service states and the absence of active runner jobs. Follow the site's recovery procedure for host configuration and unrelated data. Record the active and enablement states of affected runners. Disable their units across any reboot, verify `KillMode=process`, and stop them after jobs finish. Check again for workers after stopping the listeners and wait for any remaining jobs before removing files.
+Before each host, confirm its release, free space, current service states and the absence of active runner jobs.
+Follow the site's recovery procedure for host configuration and unrelated data.
+Record the active and enablement states of affected runners.
+Disable their units across any reboot, verify `KillMode=process`, and stop them after jobs finish.
+Check again for workers after stopping the listeners and wait for any remaining jobs before removing files.
 
 The protection checks reject unsafe paths. Restore affected paths from a verified baseline using scoped maintenance. Stop if the baseline or recovery method cannot be verified.
 
 For verified root-owned Ubuntu directories with mode 0775 or 0777, set `repair_protected_directory_modes=true` alongside live mode. This restores only `/opt`, `/usr/share` and `/usr/local/bin` to 0755, records original modes under `/var/lib/protected-directory-repair`, and leaves their contents unchanged. Existing tree checks still apply.
 
-For an explicitly approved full rebuild, inspect all six managed trees with `images/ubuntu/scripts/helpers/reset-managed-provisioning.py` using `--path` before removing any. After approval to reset, remove each exact path with `--remove --path PATH --confirm RESET-MANAGED-PROVISIONING`, then rebuild from trusted sources. The paths are `/opt/hostedtoolcache`, `/opt/actionarchivecache`, `/imagegeneration`, `/usr/local/.ghcup`, `/usr/local/share/vcpkg` and `/usr/local/lib/android`. Existing tool contents are not backed up. Preserve unrelated entries in `/usr/local/bin`.
+For an explicitly approved full rebuild, inspect all six managed trees with `images/ubuntu/scripts/helpers/reset-managed-provisioning.py` using `--path` before removing any.
+After approval to reset, remove each exact path with `--remove --path PATH --confirm RESET-MANAGED-PROVISIONING`, then rebuild from trusted sources.
+The paths are `/opt/hostedtoolcache`, `/opt/actionarchivecache`, `/imagegeneration`, `/usr/local/.ghcup`, `/usr/local/share/vcpkg` and `/usr/local/lib/android`.
+Existing tool contents are not backed up.
+Preserve unrelated entries in `/usr/local/bin`.
 
 ## Preview and Deployment Procedure
 
@@ -123,7 +131,14 @@ try {
 }
 ```
 
-The playbook does not drain runners or back up tool contents. Run one host at a time. Live mode reboots only when `/run/reboot-required` exists. If `live_host_defer_reboot=true` is also set, the maintenance controller must perform the required reboot and verify reconnection. A reboot can interrupt Docker, PHP and other services. Live mode sets `NEEDRESTART_MODE=l` to list services requiring restart, but package maintainer scripts may still restart services. On 24.04, the PowerShell 7.7 to 7.6 downgrade is allowed only after APT simulation confirms no other package changes or removals. Schedule an appropriate maintenance window.
+The playbook does not drain runners or back up tool contents.
+Run one host at a time.
+Live mode reboots only when `/run/reboot-required` exists.
+If `live_host_defer_reboot=true` is also set, the maintenance controller must perform the required reboot and verify reconnection.
+A reboot can interrupt Docker, PHP and other services.
+Live mode sets `NEEDRESTART_MODE=l` to list services requiring restart, but package maintainer scripts may still restart services.
+On 24.04, the PowerShell 7.7 to 7.6 downgrade is allowed only after APT simulation confirms no other package changes or removals.
+Schedule an appropriate maintenance window.
 
 ## Operations and Verification
 
@@ -133,7 +148,13 @@ Record the deployed commit and the results for each host. These examples describ
 
 ## Rollback and Cleanup
 
-If a rebuild fails, stop before proceeding to the next host. Keep affected runners stopped and disabled, and retain the private maintenance journal and logs. Correct the cause and resume the rebuild. Repeating a destructive reset requires explicit approval. Restore the recorded runner states only after successful repeat validation. Package changes may require a host-level restore using the site's recovery procedure. Remove only temporary inventory or artifacts created for this run, following the site's retention rules.
+If a rebuild fails, stop before proceeding to the next host.
+Keep affected runners stopped and disabled, and retain the private maintenance journal and logs.
+Correct the cause and resume the rebuild.
+Repeating a destructive reset requires explicit approval.
+Restore the recorded runner states only after successful repeat validation.
+Package changes may require a host-level restore using the site's recovery procedure.
+Remove only temporary inventory or artifacts created for this run, following the site's retention rules.
 
 ## Sources and Selection Evidence
 

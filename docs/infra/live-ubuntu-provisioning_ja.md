@@ -24,7 +24,11 @@
 
 公式 Ubuntu の root 所有ディレクトリが 0775 または 0777 の場合、live モードとともに `repair_protected_directory_modes=true` を指定できます。対象は `/opt`、`/usr/share`、`/usr/local/bin` のみで、0755 に戻す前の権限を `/var/lib/protected-directory-repair` に記録します。配下の内容は変更せず、既存のツリー検査を継続します。
 
-全体の再構築が明示的に承認された場合、`images/ubuntu/scripts/helpers/reset-managed-provisioning.py` の `--path` で管理対象の 6 パスをすべて検査してから削除します。リセットの承認後、各パスに `--remove --path PATH --confirm RESET-MANAGED-PROVISIONING` を指定し、信頼できる配布元から再構築します。対象は `/opt/hostedtoolcache`、`/opt/actionarchivecache`、`/imagegeneration`、`/usr/local/.ghcup`、`/usr/local/share/vcpkg`、`/usr/local/lib/android` です。既存ツールの内容はバックアップしません。`/usr/local/bin` の無関係な項目は保持します。
+全体の再構築が明示的に承認された場合、`images/ubuntu/scripts/helpers/reset-managed-provisioning.py` の `--path` で管理対象の 6 パスをすべて検査してから削除します。
+リセットの承認後、各パスに `--remove --path PATH --confirm RESET-MANAGED-PROVISIONING` を指定し、信頼できる配布元から再構築します。
+対象は `/opt/hostedtoolcache`、`/opt/actionarchivecache`、`/imagegeneration`、`/usr/local/.ghcup`、`/usr/local/share/vcpkg`、`/usr/local/lib/android` です。
+既存ツールの内容はバックアップしません。
+`/usr/local/bin` の無関係な項目は保持します。
 
 ## 事前確認と展開
 
