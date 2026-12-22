@@ -36,7 +36,8 @@ install_compiler_packages() {
 install_private_lldb() (
     local version=$1 package_version tree stage payload package package_name package_arch
     local library_package= candidate package_info package_status query_status
-    local architecture python_dir python_relative name target python_version native_link sibling
+    local architecture python_dir python_relative name target python_output native_link sibling line
+    local version_lines=0
     local -a packages python_dirs native_links
     local -A seen=()
     if [[ ! $version =~ ^[0-9]{1,2}$ ]]; then
@@ -79,6 +80,66 @@ install_private_lldb() (
     [[ $package_version =~ ^[0-9]+(:[0-9]+)?[0-9A-Za-z.+~:-]*$ ]] || {
         echo "Invalid installed LLDB library version: $package_version" >&2; return 1;
     }
+    select_lldb_python_dir() {
+        local root=$1 phase=$2 base site= dist multiarch abi native expected
+        local -a directories
+        base="$root/usr/lib/llvm-$version/lib"
+        mapfile -t directories < <(find "$base" \( -type d -o -type l \) \
+            \( -path '*/site-packages/lldb' -o -path '*/dist-packages/lldb' \) -print)
+        if (( ${#directories[@]} == 1 )); then
+            site=${directories[0]}
+            [[ $site == "$base/"* && ${site#"$base/"} =~ ^python3[.][0-9]+/(site|dist)-packages/lldb$ &&
+               $(realpath -e -- "$site") == "$site" && ! -L $site/native ]] || {
+                echo "Unexpected LLDB Python layout: $site" >&2; return 1;
+            }
+        elif [[ $version =~ ^(16|17|18)$ ]] && (( ${#directories[@]} == 2 )); then
+            # Ubuntu 24.04 includes a second, unversioned dist-packages directory.
+            # The versioned site-packages directory contains the Python module.
+            dist="$base/python3/dist-packages/lldb"
+            for native in "${directories[@]}"; do
+                if [[ $native != "$dist" ]]; then site=$native; fi
+            done
+            [[ -n $site && $site == "$base/"* &&
+               ${site#"$base/"} =~ ^python3[.][0-9]+/site-packages/lldb$ &&
+               ( ${directories[0]} == "$dist" || ${directories[1]} == "$dist" ) &&
+               $(realpath -e -- "$site") == "$site" && $(realpath -e -- "$dist") == "$dist" &&
+               -f $site/__init__.py && ! -L $site/__init__.py &&
+               ! -e $dist/__init__.py && ! -L $dist/__init__.py && ! -L $site/native ]] || {
+                echo "Unexpected LLDB Python layouts for LLVM $version" >&2; return 1;
+            }
+            case $(dpkg --print-architecture) in
+                amd64) multiarch=x86_64-linux-gnu ;;
+                arm64) multiarch=aarch64-linux-gnu ;;
+                *) echo "Unsupported LLDB architecture" >&2; return 1 ;;
+            esac
+            expected="$root/usr/lib/$multiarch/liblldb-$version.so.1"
+            abi=${site#"$base/python3."}
+            abi=${abi%%/*}
+            native="$site/_lldb.cpython-3${abi}-$multiarch.so"
+            [[ -f $expected && ! -L $expected && $(realpath -e -- "$expected") == "$expected" &&
+               -L $dist/_lldb.so && $(readlink -- "$dist/_lldb.so") == "../../../../../$multiarch/liblldb-$version.so.1" &&
+               -L $base/liblldb.so.1 && $(readlink -- "$base/liblldb.so.1") == "../../$multiarch/liblldb-$version.so.1" &&
+               $(realpath -e -- "$dist/_lldb.so") == "$expected" &&
+               $(realpath -e -- "$base/liblldb.so.1") == "$expected" && -L $native ]] || {
+                echo "Unexpected LLDB native library layout for LLVM $version" >&2; return 1;
+            }
+            if [[ $phase == staged ]]; then
+                [[ $(readlink -- "$native") == ../../../liblldb.so ]] || {
+                    echo "Unexpected LLDB native binding: $native" >&2; return 1;
+                }
+                ln -sfn -- ../../../liblldb.so.1 "$native" || return 1
+            else
+                [[ $(readlink -- "$native") == ../../../liblldb.so.1 &&
+                   $(realpath -e -- "$native") == "$expected" ]] || {
+                    echo "Unexpected installed LLDB native binding: $native" >&2; return 1;
+                }
+            fi
+        else
+            echo "Expected an unambiguous LLDB Python module for LLVM $version" >&2
+            return 1
+        fi
+        printf '%s\n' "${site%/lldb}"
+    }
     tree="$PROVISIONING_PREFIX/lldb-$version"
     validate_build_toolcache_stage "$HELPER_SCRIPTS" "$tree"
     if [[ ! -f $tree/.package-version || -L $tree/.package-version || $(< "$tree/.package-version") != "$package_version" ]]; then
@@ -114,10 +175,7 @@ install_private_lldb() (
             echo "Unexpected LLDB package layout" >&2; return 1;
         }
         rm -rf -- "$stage/payload/usr/share/doc"
-        mapfile -t python_dirs < <(find "$stage/payload/usr/lib/llvm-$version/lib" -type d \
-            \( -path '*/site-packages/lldb' -o -path '*/dist-packages/lldb' \) -print)
-        (( ${#python_dirs[@]} == 1 )) || { echo "Expected one LLDB Python module" >&2; return 1; }
-        python_dir=${python_dirs[0]%/lldb}
+        python_dir=$(select_lldb_python_dir "$stage/payload" staged) || return 1
         python_relative=${python_dir#"$stage/payload/"}
         [[ $python_relative =~ ^usr/lib/llvm-$version/lib/python3[.][0-9]+/(site|dist)-packages$ &&
            ! -L $python_dir/lldb/native ]] || {
@@ -155,15 +213,27 @@ EOF
             link_provisioning_tool "$target" "$name-$version"
         fi
     done
-    env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin "$tree/bin/lldb-$version" --version
-    mapfile -t python_dirs < <(find "$tree/usr/lib/llvm-$version/lib" -type d \
-        \( -path '*/site-packages/lldb' -o -path '*/dist-packages/lldb' \) -print)
-    (( ${#python_dirs[@]} == 1 )) || { echo "Expected one installed LLDB Python module" >&2; return 1; }
-    python_dir=${python_dirs[0]%/lldb}
-    python_version=$(env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/python3 -I -B -c \
-        'import sys; sys.path[:0] = [sys.argv[1], sys.argv[1] + "/lldb"]; import lldb; print(lldb.SBDebugger.GetVersionString())' "$python_dir")
-    [[ $python_version =~ ^lldb[[:space:]]+version[[:space:]]+$version([.]|[[:space:]]|$) ]] || {
-        echo "Unexpected LLDB Python version: $python_version" >&2; return 1;
+    env -i HOME=/nonexistent XDG_CACHE_HOME=/nonexistent PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+        "$tree/bin/lldb-$version" --version
+    python_dir=$(select_lldb_python_dir "$tree" installed) || return 1
+    # Let LLDB initialize its embedded Python before importing its bindings.
+    python_output=$(env -i HOME=/nonexistent XDG_CACHE_HOME=/nonexistent PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+        PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 LLDB_EXPECTED_PYTHON="$python_dir/lldb/__init__.py" \
+        "$tree/bin/lldb-$version" --no-lldbinit --batch -o \
+        'script import lldb, os; assert os.path.realpath(lldb.__file__) == os.environ["LLDB_EXPECTED_PYTHON"]; print(lldb.SBDebugger.GetVersionString())') || {
+        echo "LLDB Python verification failed for LLVM $version" >&2; return 1;
+    }
+    while IFS= read -r line; do
+        if [[ $line =~ ^lldb[[:space:]]+version([[:space:]]|$) ]]; then
+            [[ $line =~ ^lldb[[:space:]]+version[[:space:]]+([0-9]+)([.][0-9]+)+([[:space:]].*)?$ &&
+               ${BASH_REMATCH[1]} == "$version" ]] || {
+                echo "Unexpected LLDB Python version: $line" >&2; return 1;
+            }
+            (( version_lines += 1 ))
+        fi
+    done <<< "$python_output"
+    (( version_lines == 1 )) || {
+        echo "Expected one LLDB Python version line for LLVM $version" >&2; return 1;
     }
 )
 
