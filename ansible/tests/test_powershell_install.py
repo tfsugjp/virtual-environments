@@ -62,6 +62,32 @@ class PowerShellInstall(unittest.TestCase):
         ):
             self.assertGreater(script.count(original), 0)
             script = script.replace(original, replacement)
+        # Exercise the Linux-only security checks within the temporary directory.
+        # The production code always checks from / and uses the real mount table.
+        start = script.index("remove_unowned_apt_pwsh_links()")
+        end = script.index("\nvalidate_pwsh_deb()", start)
+        cleanup = script[start:end]
+        for original, replacement in (
+            ("ROOT_UID = 0", f"ROOT_UID = {os.getuid()}"),
+            ('os.open("/", flags)', f"os.open({str(self.root)!r}, flags)"),
+            ('check_directory(fd, "/")\n    current = ""\n    for component in path.split("/")[1:]:',
+             f"check_directory(fd, {str(self.root)!r})\n    current = {str(self.root)!r}"
+             f"\n    for component in os.path.relpath(path, {str(self.root)!r}).split('/'):"),
+            ('"/proc/self/mountinfo"', repr(str(self.root / "mountinfo"))),
+            ("os.listxattr(fd)", '(["system.posix_acl_default"] if os.environ.get("TEST_DEFAULT_ACL") else [])'),
+            ('"/usr/bin/dpkg-query"', repr(str(self.stubs / "dpkg-query"))),
+            ('env={"LC_ALL": "C", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}',
+             'env={**os.environ, "LC_ALL": "C"}'),
+            ("/lib64/libcrypto.so.10", str(self.root / "lib64/libcrypto.so.10")),
+            ("/lib64/libssl.so.10", str(self.root / "lib64/libssl.so.10")),
+        ):
+            self.assertIn(original, cleanup)
+            cleanup = cleanup.replace(original, replacement)
+        script = script[:start] + cleanup + script[end:]
+        # Other installer checks also read Linux mount and ACL metadata.
+        script = script.replace('"/proc/self/mountinfo"', repr(str(self.root / "mountinfo")))
+        script = script.replace("os.listxattr(fd)", "[]")
+        (self.root / "mountinfo").write_text("1 0 0:1 / / rw - rootfs rootfs rw\n", encoding="utf-8")
         # The paths above are rewritten only in the test copy.
         self.script = self.root / "install-powershell.sh"
         self.script.write_text(script, encoding="utf-8")
@@ -148,6 +174,14 @@ class PowerShellInstall(unittest.TestCase):
             if "-n" not in sys.argv or not os.path.lexists(target):
                 os.replace(source, target)
         """)
+        self.python("rm", """
+            import os, subprocess, sys
+            arguments = [arg for arg in sys.argv[1:] if arg != "--one-file-system"]
+            root = os.environ["TEST_ROOT"] + "/"
+            if any(not arg.startswith("-") and not arg.startswith(root) for arg in arguments):
+                sys.exit("Refusing to remove outside the test directory")
+            sys.exit(subprocess.run(["/bin/rm", *arguments]).returncode)
+        """)
         self.python("install", """
             import os, sys
             os.makedirs(sys.argv[-1], mode=0o755, exist_ok=True)
@@ -160,6 +194,16 @@ class PowerShellInstall(unittest.TestCase):
             import os, sys
             if os.environ.get("QUERY_ERROR"):
                 sys.exit(2)
+            if "--search" in sys.argv and sys.argv[-1].endswith(("/libcrypto.so.1.0.0", "/libssl.so.1.0.0")):
+                path = sys.argv[-1]
+                if os.environ.get("LINK_QUERY_ERROR"):
+                    print("dpkg database unavailable", file=sys.stderr)
+                    sys.exit(1)
+                if os.environ.get("OWNED_LINK") == os.path.basename(path):
+                    print("powershell: " + path)
+                    sys.exit(0)
+                print("dpkg-query: no path found matching pattern " + path, file=sys.stderr)
+                sys.exit(1)
             if "-W" in sys.argv:
                 if os.path.isfile(os.environ["APT_STATE"]):
                     print("install ok installed\\t" + open(os.environ["APT_STATE"]).read(), end="")
@@ -172,6 +216,36 @@ class PowerShellInstall(unittest.TestCase):
                 print("powershell: " + sys.argv[-1])
                 sys.exit(0)
             sys.exit(0 if os.environ.get("PACKAGE_OWNED") == sys.argv[-1] else 1)
+        """)
+        self.python("apt-links.py", """
+            import os
+            from pathlib import Path
+            root = Path(os.environ["TEST_ROOT"])
+            install = Path(os.environ["APT_INSTALL_DIR"])
+            case = os.environ.get("APT_LINK_CASE")
+            crypto = install / "libcrypto.so.1.0.0"
+            ssl = install / "libssl.so.1.0.0"
+            if not case:
+                raise SystemExit(0)
+            if case == "file":
+                crypto.write_text("keep")
+                crypto.chmod(0o666)
+            elif case == "safe-file":
+                crypto.write_text("keep")
+            elif case == "other":
+                crypto.symlink_to(root / "unexpected")
+            else:
+                crypto.symlink_to(root / "lib64/libcrypto.so.10")
+            ssl.symlink_to(root / "lib64/libssl.so.10")
+            if case == "hardlink":
+                os.link(crypto, install / "extra-link", follow_symlinks=False)
+            if case == "parent-write":
+                install.parent.chmod(0o777)
+            if case == "parent-link":
+                parent = install.parent
+                moved = parent.with_name("moved")
+                parent.rename(moved)
+                parent.symlink_to(moved, target_is_directory=True)
         """)
         self.python("dpkg", """
             import sys
@@ -211,6 +285,8 @@ class PowerShellInstall(unittest.TestCase):
             printf '#!/bin/sh\\nprintf "PowerShell 7.6.0\\\\n"\\n' > "$APT_INSTALL_DIR/pwsh"
             chmod 0755 "$APT_INSTALL_DIR/pwsh"
             if [[ ! -L "$APT_LINK" ]]; then ln -sT -- "$APT_INSTALL_DIR/pwsh" "$APT_LINK"; fi
+            "$TEST_PYTHON" "$STUBS/apt-links.py"
+            [[ -z "$APT_FAIL_AFTER_LINKS" ]] || exit 1
         """)
         (self.stubs / "apt-get").chmod(0o755)
 
@@ -394,6 +470,96 @@ class PowerShellInstall(unittest.TestCase):
     def test_x64_ubuntu24_uses_apt(self):
         self.assert_success(self.run_installer(RELEASE="24"))
         self.assertIn("apt-get install -y -- powershell=7.6*", self.calls())
+
+    def test_ubuntu24_removes_only_postinst_links_after_install_and_reruns(self):
+        result = self.run_installer(args=("--live-host",), RELEASE="24", APT_LINK_CASE="normal")
+        self.assert_success(result)
+        for name in ("libcrypto.so.1.0.0", "libssl.so.1.0.0"):
+            self.assertFalse(os.path.lexists(self.install / name))
+        self.assertIn("check " + str(self.install), self.calls())
+        before = self.calls().count("apt-get install")
+        self.assert_success(self.run_installer(args=("--live-host",), RELEASE="24", APT_LINK_CASE="normal"))
+        self.assertEqual(self.calls().count("apt-get install"), before)
+
+    def test_ubuntu24_verified_recovery_removes_postinst_links(self):
+        self.create_install_directory()
+        self.executable.write_text("unsafe", encoding="utf-8")
+        self.executable.chmod(0o777)
+        result = self.run_installer(args=("--live-host",), RELEASE="24", APT_LINK_CASE="normal",
+                                    APT_VERSION="7.7.1-1.deb", OWNED_POWERSHELL="1")
+        self.assert_success(result)
+        self.assertIn("download", self.calls())
+        for name in ("libcrypto.so.1.0.0", "libssl.so.1.0.0"):
+            self.assertFalse(os.path.lexists(self.install / name))
+
+    def test_ubuntu24_nonlive_install_cleans_postinst_links(self):
+        self.assert_success(self.run_installer(RELEASE="24", APT_LINK_CASE="normal"))
+        for name in ("libcrypto.so.1.0.0", "libssl.so.1.0.0"):
+            self.assertFalse(os.path.lexists(self.install / name))
+
+    def test_ubuntu24_failed_apt_does_not_clean_links(self):
+        result = self.run_installer(args=("--live-host",), RELEASE="24", APT_LINK_CASE="normal",
+                                    APT_FAIL_AFTER_LINKS="1")
+        self.assertNotEqual(result.returncode, 0)
+        for name in ("libcrypto.so.1.0.0", "libssl.so.1.0.0"):
+            self.assertTrue((self.install / name).is_symlink())
+
+    def test_ubuntu24_does_not_remove_owned_or_unexpected_entries(self):
+        for case, settings in (("normal", {"OWNED_LINK": "libcrypto.so.1.0.0"}),
+                               ("file", {}), ("other", {}), ("hardlink", {}), ("normal", {})):
+            with self.subTest(case=case, settings=settings):
+                if self.opt.exists():
+                    shutil.rmtree(self.opt)
+                self.opt.mkdir(mode=0o755)
+                self.link.unlink(missing_ok=True)
+                (self.root / "apt-state").unlink(missing_ok=True)
+                target = self.root / "lib64/libcrypto.so.10"
+                if case == "normal" and not settings:
+                    target.parent.mkdir(exist_ok=True)
+                    target.write_text("target", encoding="utf-8")
+                result = self.run_installer(args=("--live-host",), RELEASE="24", APT_LINK_CASE=case, **settings)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(os.path.lexists(self.install / "libcrypto.so.1.0.0"))
+                if target.exists():
+                    self.assertEqual(target.read_text(encoding="utf-8"), "target")
+
+    def test_ubuntu24_keeps_protected_regular_file(self):
+        self.assert_success(self.run_installer(args=("--live-host",), RELEASE="24", APT_LINK_CASE="safe-file"))
+        self.assertEqual((self.install / "libcrypto.so.1.0.0").read_text(encoding="utf-8"), "keep")
+
+    def test_ubuntu24_fails_closed_on_link_ownership_query_error(self):
+        result = self.run_installer(args=("--live-host",), RELEASE="24", APT_LINK_CASE="normal",
+                                    LINK_QUERY_ERROR="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Failed to determine package ownership", result.stderr)
+        self.assertEqual(self.calls().count("check " + str(self.install)), 2)
+        for name in ("libcrypto.so.1.0.0", "libssl.so.1.0.0"):
+            self.assertTrue((self.install / name).is_symlink())
+
+    def test_ubuntu24_rejects_unsafe_ancestors_before_link_removal(self):
+        for case, settings in (("parent-write", {}), ("parent-link", {}),
+                               ("normal", {"TEST_DEFAULT_ACL": "1"}), ("normal", {"TEST_MOUNT": "1"})):
+            with self.subTest(case=case, settings=settings):
+                if self.opt.exists():
+                    shutil.rmtree(self.opt)
+                self.opt.mkdir(mode=0o755)
+                self.link.unlink(missing_ok=True)
+                (self.root / "apt-state").unlink(missing_ok=True)
+                mount = str(self.install / "nested").replace(" ", r"\040")
+                (self.root / "mountinfo").write_text(
+                    f"1 0 0:1 / / rw - rootfs rootfs rw\n2 1 0:1 / {mount} rw - rootfs rootfs rw\n"
+                    if "TEST_MOUNT" in settings else "1 0 0:1 / / rw - rootfs rootfs rw\n",
+                    encoding="utf-8")
+                result = self.run_installer(args=("--live-host",), RELEASE="24", APT_LINK_CASE=case, **settings)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue((self.install / "libcrypto.so.1.0.0").is_symlink())
+
+    def test_ubuntu24_allows_separate_ancestor_mount(self):
+        mount = str(self.opt).replace(" ", r"\040")
+        (self.root / "mountinfo").write_text(
+            f"1 0 0:1 / / rw - rootfs rootfs rw\n2 1 0:2 / {mount} rw - rootfs rootfs rw\n",
+            encoding="utf-8")
+        self.assert_success(self.run_installer(args=("--live-host",), RELEASE="24", APT_LINK_CASE="normal"))
 
     def test_x64_ubuntu24_reuses_matching_package(self):
         self.create_install_directory()

@@ -163,6 +163,93 @@ with open("/proc/self/mountinfo", encoding="utf-8") as stream:
 PYTHON
 }
 
+# The Ubuntu 24.04 PowerShell postinst can create two unowned OpenSSL
+# compatibility links whose targets do not exist. Remove only those exact
+# links after a successful package installation, before the full tree check.
+remove_unowned_apt_pwsh_links() {
+    is_ubuntu24 && is_x64 || return 0
+    /usr/bin/python3 -I - "$pwsh_install_dir" <<'PYTHON'
+import os
+import re
+import stat
+import subprocess
+import sys
+
+ROOT_UID = 0
+path = sys.argv[1]
+if not os.path.isabs(path) or path == "/" or os.path.normpath(path) != path or path.startswith("//"):
+    sys.exit("Invalid PowerShell installation path")
+with open("/proc/self/mountinfo", encoding="utf-8") as stream:
+    mounts = {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4])
+              for line in stream}
+
+def check_directory(fd, name):
+    info = os.fstat(fd)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT_UID
+            or info.st_mode & 0o022
+            or "system.posix_acl_default" in os.listxattr(fd)):
+        sys.exit("Unsafe PowerShell directory: " + name)
+
+def is_dangling(name, fd):
+    try:
+        os.stat(name, dir_fd=fd)
+    except FileNotFoundError:
+        return True
+    return False
+
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+fd = os.open("/", flags)
+try:
+    if any(m == path or m.startswith(path + "/") for m in mounts):
+        sys.exit("Mount in PowerShell installation tree: " + path)
+    check_directory(fd, "/")
+    current = ""
+    for component in path.split("/")[1:]:
+        current += "/" + component
+        child = os.open(component, flags, dir_fd=fd)
+        os.close(fd)
+        fd = child
+        check_directory(fd, current)
+
+    device = os.fstat(fd).st_dev
+
+    candidates = []
+    for name, target in (("libcrypto.so.1.0.0", "/lib64/libcrypto.so.10"),
+                         ("libssl.so.1.0.0", "/lib64/libssl.so.10")):
+        link = path + "/" + name
+        if link in mounts:
+            sys.exit("Mount at PowerShell link: " + link)
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if (not stat.S_ISLNK(info.st_mode) or info.st_uid != ROOT_UID
+                or info.st_nlink != 1 or info.st_dev != device
+                or os.readlink(name, dir_fd=fd) != target or not is_dangling(name, fd)):
+            continue
+        result = subprocess.run(
+            ["/usr/bin/dpkg-query", "--search", "--", link], capture_output=True, text=True,
+            env={"LC_ALL": "C", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}, check=False)
+        if result.returncode == 0:
+            continue
+        if (result.returncode != 1 or result.stdout
+                or result.stderr != f"dpkg-query: no path found matching pattern {link}\n"):
+            sys.exit("Failed to determine package ownership of " + link)
+        candidates.append((name, target, info))
+
+    for name, target, original in candidates:
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if ((info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_nlink, info.st_mode)
+                != (original.st_dev, original.st_ino, original.st_uid, original.st_gid,
+                    original.st_nlink, original.st_mode)
+                or os.readlink(name, dir_fd=fd) != target or not is_dangling(name, fd)):
+            sys.exit("PowerShell link changed during inspection: " + name)
+        os.unlink(name, dir_fd=fd)
+finally:
+    os.close(fd)
+PYTHON
+}
+
 validate_pwsh_deb() {
     local package=$1 payload=$2 expected_version=$3
     [[ $(dpkg-deb -f "$package" Package) == powershell &&
@@ -292,7 +379,7 @@ recover_apt_pwsh_tree() (
         echo "PowerShell recovery did not install the verified package" >&2
         return 1
     }
-    check_apt_pwsh_paths || return 1
+    finish_apt_pwsh_install || return 1
     ensure_apt_pwsh_link || return 1
     publish_pwsh_provisioning_link || return 1
     pwsh_recovery_completed=true
@@ -503,6 +590,13 @@ else
         /usr/bin/python3 -I "$HELPER_SCRIPTS/check-build-toolcache.py" "$pwsh_install_dir"
     }
 
+    finish_apt_pwsh_install() {
+        local cleanup_status=0
+        remove_unowned_apt_pwsh_links || cleanup_status=$?
+        check_apt_pwsh_paths || return 1
+        [[ "$cleanup_status" -eq 0 ]]
+    }
+
     ensure_apt_pwsh_link() {
         if [[ ! -f "$pwsh_executable" || -L "$pwsh_executable" || ! -x "$pwsh_executable" ]]; then
             echo "PowerShell executable is missing or invalid: $pwsh_executable" >&2
@@ -646,7 +740,7 @@ else
     else
         DEBIAN_FRONTEND=noninteractive apt-get install -y -- "powershell=${pwsh_version}*"
     fi
-    check_apt_pwsh_paths
+    finish_apt_pwsh_install
     ensure_apt_pwsh_link
     publish_pwsh_provisioning_link
 fi
