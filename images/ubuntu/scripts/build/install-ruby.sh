@@ -13,6 +13,45 @@ ensure_ruby_directory() {
     mkdir -p -- "$directory"
 }
 
+install_toolset_ruby_gems() {
+    local gems=$1 live_host=$2 build_stage=$3 gem bindir wrapper fastlane=false
+    [[ -n "$gems" ]] || return 0
+
+    # Validate every name before installing anything.
+    while IFS= read -r gem; do
+        [[ -n "$gem" ]] || continue
+        if [[ ! "$gem" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then
+            echo "Invalid toolset gem name: $gem" >&2
+            return 1
+        fi
+        [[ "$gem" != fastlane ]] || fastlane=true
+    done <<< "$gems"
+
+    if [[ "$live_host" == true ]]; then
+        bindir="$build_stage/gem-bin"
+        mkdir -- "$bindir" || return 1
+    fi
+    while IFS= read -r gem; do
+        [[ -n "$gem" ]] || continue
+        echo "Installing gem $gem"
+        if [[ "$live_host" == true ]]; then
+            gem install --no-document --bindir "$bindir" "$gem" || return 1
+        else
+            gem install --no-document "$gem" || return 1
+        fi
+    done <<< "$gems"
+
+    if [[ "$live_host" == true && "$fastlane" == true ]]; then
+        wrapper="$bindir/fastlane"
+        if [[ ! -f "$wrapper" || -L "$wrapper" || ! -x "$wrapper" ]]; then
+            echo "Missing or unsafe Fastlane wrapper: $wrapper" >&2
+            return 1
+        fi
+        # The publisher checks the protected file before atomically installing it.
+        publish_provisioning_binary "$wrapper" fastlane || return 1
+    fi
+}
+
 # Allow isolated tests to exercise directory checks without installing packages.
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
     return
@@ -47,12 +86,7 @@ install_ruby_packages ruby-full
 
 # Install ruby gems from toolset
 gems_to_install=$(get_toolset_value ".rubygems[] .name")
-if [[ -n "$gems_to_install" ]]; then
-    for gem in $gems_to_install; do
-        echo "Installing gem $gem"
-        gem install --no-document $gem
-    done
-fi
+install_toolset_ruby_gems "$gems_to_install" "$live_host" "$build_stage"
 
 # Install Ruby requirements
 install_ruby_packages libz-dev openssl libssl-dev
