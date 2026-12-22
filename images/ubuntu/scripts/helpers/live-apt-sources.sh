@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/bash -e
 ################################################################################
 ##  File:  live-apt-sources.sh
 ##  Desc:  Use temporary APT sources without replacing host configuration
