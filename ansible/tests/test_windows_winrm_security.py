@@ -190,9 +190,13 @@ class WindowsDirectoryAclTests(unittest.TestCase):
 
         if not ctypes.windll.shell32.IsUserAnAdmin():
             self.skipTest("requires an elevated Windows process")
-        root = Path(os.environ["ProgramData"]) / ("runner-acl-test-" + uuid.uuid4().hex)
+        root = Path(os.environ["SystemDrive"] + os.sep) / ("runner-acl-test-" + uuid.uuid4().hex)
         self.assertFalse(root.exists())
         env = os.environ.copy()
+        # Each PowerShell edition must initialize its own default module paths.
+        for name in list(env):
+            if name.casefold() == "psmodulepath":
+                del env[name]
         env.update(
             ACL_GUARD=str(ROLE / "files/Assert-ProtectedDirectories.ps1"),
             ACL_TEST_ROOT=str(root),

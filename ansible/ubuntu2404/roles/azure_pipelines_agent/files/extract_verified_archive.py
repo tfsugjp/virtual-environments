@@ -107,6 +107,7 @@ def copy_directory(source_fd, destination, relative="", links=None):
                 try:
                     os.mkdir(target, 0o750)
                 except FileExistsError:
+                    # The check below verifies ownership and rejects unsafe existing paths.
                     pass
                 owned_directory(target)
                 child = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=source_fd)
