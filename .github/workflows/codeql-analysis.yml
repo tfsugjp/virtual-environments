@@ -11,8 +11,52 @@ on:
 permissions: {}
 
 jobs:
+  detect:
+    name: Detect source languages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.languages.outputs.matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Include Ruby when source files are present
+        id: languages
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          files = subprocess.check_output(["git", "ls-files", "-z"]).decode(
+              "utf-8", "surrogateescape"
+          ).split("\0")
+          ruby = any(
+              name.endswith((".rb", ".erb", ".gemspec"))
+              or name.rsplit("/", 1)[-1] == "Gemfile"
+              for name in files
+          )
+          languages = [
+              {"language": "python", "runner": "ubuntu-latest", "build_mode": "none"},
+              {"language": "swift", "runner": "macos-latest", "build_mode": "manual"},
+          ]
+          if ruby:
+              languages.append(
+                  {"language": "ruby", "runner": "ubuntu-latest", "build_mode": "none"}
+              )
+          else:
+              print("No Ruby source files found; Ruby analysis will run when they are added.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("matrix=" + json.dumps({"include": languages}, separators=(",", ":")), file=output)
+          PY
+
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: detect
     runs-on: ${{ matrix.runner }}
     permissions:
       actions: read
@@ -20,17 +64,7 @@ jobs:
       security-events: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - language: python
-            runner: ubuntu-latest
-            build_mode: none
-          - language: ruby
-            runner: ubuntu-latest
-            build_mode: none
-          - language: swift
-            runner: macos-latest
-            build_mode: manual
+      matrix: ${{ fromJSON(needs.detect.outputs.matrix) }}
 
     steps:
       - name: Checkout repository
