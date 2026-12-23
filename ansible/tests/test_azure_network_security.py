@@ -385,7 +385,7 @@ class RealPackerNetworkValidationTests(unittest.TestCase):
                             command, cwd=root, env=case_environment, capture_output=True,
                             text=True, encoding="utf-8", errors="replace", timeout=60,
                         )
-                        output = result.stdout + result.stderr
+                        output = " ".join((result.stdout + result.stderr).split())
                         if expected:
                             self.assertEqual(0, result.returncode, output)
                         else:
