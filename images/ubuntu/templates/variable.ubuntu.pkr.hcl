@@ -22,12 +22,14 @@ variable "object_id" {
   default = "${env("ARM_OBJECT_ID")}"
 }
 variable "oidc_request_token" {
-  type    = string
-  default = ""
+  type      = string
+  default   = ""
+  sensitive = true
 }
 variable "oidc_request_url" {
-  type    = string
-  default = ""
+  type      = string
+  default   = ""
+  sensitive = true
 }
 variable "subscription_id" {
   type    = string
@@ -43,9 +45,47 @@ variable "use_azure_cli_auth" {
 }
 
 // Azure environment related variables
-variable "allowed_inbound_ip_addresses" {
-  type    = list(string)
-  default = []
+variable "network_access" {
+  description = "Private VNet or public access with explicit CIDRs and the SSH port."
+  type = object({
+    mode                                = string
+    virtual_network_name                = string
+    virtual_network_resource_group_name = string
+    virtual_network_subnet_name         = string
+    allowed_cidrs                       = list(string)
+    allowed_ports                       = list(number)
+  })
+  default = {
+    mode                                = "private"
+    virtual_network_name                = "${env("VNET_NAME")}"
+    virtual_network_resource_group_name = "${env("VNET_RESOURCE_GROUP")}"
+    virtual_network_subnet_name         = "${env("VNET_SUBNET")}"
+    allowed_cidrs                       = []
+    allowed_ports                       = []
+  }
+  validation {
+    condition = (
+      var.network_access.mode == "private" ?
+      length(trimspace(var.network_access.virtual_network_name)) > 0 && length(trimspace(var.network_access.virtual_network_resource_group_name)) > 0 && length(trimspace(var.network_access.virtual_network_subnet_name)) > 0 && length(var.network_access.allowed_cidrs) == 0 && length(var.network_access.allowed_ports) == 0 :
+      var.network_access.mode == "public" && var.network_access.virtual_network_name == "" && var.network_access.virtual_network_resource_group_name == "" && var.network_access.virtual_network_subnet_name == "" && length(var.network_access.allowed_cidrs) > 0 && alltrue([for cidr in var.network_access.allowed_cidrs : can(cidrhost(cidr, 0)) && !can(regex("/0$", cidr))]) && length(var.network_access.allowed_ports) == 1 && contains(var.network_access.allowed_ports, 22)
+    )
+    error_message = "Use a private VNet, resource group and subnet, or public access with restricted CIDRs and port 22 only."
+  }
+  validation {
+    # A set of individually restricted CIDRs can still cover an entire address family.
+    # The sum is a conservative upper bound when ranges overlap.
+    condition = try(
+      length(var.network_access.allowed_cidrs) <= 999 &&
+      sum(concat([0], [for cidr in var.network_access.allowed_cidrs :
+        pow(2, 32 - tonumber(split("/", cidr)[1])) if !can(regex(":", cidr))
+      ])) < pow(2, 32) &&
+      sum(concat([0], [for cidr in var.network_access.allowed_cidrs :
+        pow(2, 128 - tonumber(split("/", cidr)[1])) if can(regex(":", cidr))
+      ])) < pow(2, 128),
+      false
+    )
+    error_message = "Public CIDRs must be bounded and cannot cover an entire address family."
+  }
 }
 variable "azure_tags" {
   type    = map(string)
@@ -95,10 +135,6 @@ variable "managed_image_storage_account_type" {
   type    = string
   default = "Premium_LRS"
 }
-variable "private_virtual_network_with_public_ip" {
-  type    = bool
-  default = false
-}
 variable "os_disk_size_gb" {
   type    = number
   default = null
@@ -114,18 +150,6 @@ variable "ssh_clear_authorized_keys" {
 variable "temp_resource_group_name" {
   type    = string
   default = "${env("TEMP_RESOURCE_GROUP_NAME")}"
-}
-variable "virtual_network_name" {
-  type    = string
-  default = "${env("VNET_NAME")}"
-}
-variable "virtual_network_resource_group_name" {
-  type    = string
-  default = "${env("VNET_RESOURCE_GROUP")}"
-}
-variable "virtual_network_subnet_name" {
-  type    = string
-  default = "${env("VNET_SUBNET")}"
 }
 variable "vm_size" {
   type    = string

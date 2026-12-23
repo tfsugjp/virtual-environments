@@ -4,25 +4,17 @@
 # =============================================================================
 # Maps to Packer build.windows-2025.pkr.hcl Phases 1-6
 
-- name: Create ImageGeneration directory
-  ansible.windows.win_file:
-    path: "{{ image_folder }}"
-    state: directory
-
-- name: Create temp directory
-  ansible.windows.win_file:
-    path: "{{ temp_dir }}"
-    state: directory
-
-- name: Create helper scripts directory
-  ansible.windows.win_file:
-    path: "{{ helper_script_folder }}"
-    state: directory
-
-- name: Create TestsHelpers directory
-  ansible.windows.win_file:
-    path: "{{ helper_script_folder }}\\TestsHelpers"
-    state: directory
+- name: Validate and create protected directories before copying privileged files
+  ansible.windows.win_powershell:
+    script: "{{ lookup('ansible.builtin.file', role_path ~ '/files/Assert-ProtectedDirectories.ps1') }}"
+    parameters:
+      Paths:
+        - "{{ image_folder }}"
+        - "{{ temp_dir }}"
+        - "{{ helper_script_folder }}"
+        - "{{ helper_script_folder }}\\TestsHelpers"
+        - 'C:\post-generation'
+  become: true
 
 # ---- Copy scripts, helpers, toolsets, and assets from controller ---------
 
@@ -75,14 +67,13 @@
 
 # ---- Reorganize directory structure (matches Packer Phase 4) -------------
 
-- name: Reorganize - Move post-gen assets
-  ansible.windows.win_shell: |
-    if (Test-Path '{{ image_folder }}\assets\post-gen') {
-      Move-Item '{{ image_folder }}\assets\post-gen' 'C:\post-generation' -Force
-    }
-    Remove-Item -Recurse -Force '{{ image_folder }}\assets' -ErrorAction SilentlyContinue
-  args:
-    executable: powershell.exe
+- name: Reorganize - Copy post-gen assets without replacing existing files
+  ansible.windows.win_powershell:
+    script: "{{ lookup('ansible.builtin.file', role_path ~ '/files/Copy-ProtectedDirectoryContents.ps1') }}"
+    parameters:
+      Source: "{{ image_folder }}\\assets\\post-gen"
+      Destination: 'C:\post-generation'
+  become: true
 
 - name: Reorganize - Move tests helper module
   ansible.windows.win_shell: |
@@ -95,6 +86,7 @@
     }
   args:
     executable: powershell.exe
+  become: true
 
 # ---- Create build user ---------------------------------------------------
 
