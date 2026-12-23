@@ -41,8 +41,15 @@ class UbuntuToolcache(unittest.TestCase):
                 variables = read_yaml(ROOT / f"ansible/{target}/group_vars/ubuntu.yml")
                 self.assertEqual(variables["agent_tools_directory"], "/opt/hostedtoolcache")
                 play = read_yaml(ROOT / f"ansible/{target}/playbooks/{target}.yml")[0]
-                self.assertEqual(play["environment"]["AGENT_TOOLSDIRECTORY"], "{{ agent_tools_directory }}")
-                self.assertEqual(play["environment"]["RUNNER_TOOL_CACHE"], "{{ agent_tools_directory }}")
+                environment = play["environment"]
+                if isinstance(environment, str):
+                    self.assertIn("'AGENT_TOOLSDIRECTORY': agent_tools_directory", environment)
+                    self.assertIn("'RUNNER_TOOL_CACHE': agent_tools_directory", environment)
+                    self.assertIn("NEEDRESTART_MODE", environment)
+                    self.assertIn("live_host_provisioning", environment)
+                else:
+                    self.assertEqual(environment["AGENT_TOOLSDIRECTORY"], "{{ agent_tools_directory }}")
+                    self.assertEqual(environment["RUNNER_TOOL_CACHE"], "{{ agent_tools_directory }}")
 
     def test_preflight_runs_before_provisioning(self):
         preflight = read_yaml(ROLES / "system_base/tasks/require_protected_opt.yml")
@@ -58,8 +65,13 @@ class UbuntuToolcache(unittest.TestCase):
                 self.assertFalse(task["changed_when"])
         for target in ("ubuntu2404", "ubuntu2604"):
             play = read_yaml(ROOT / f"ansible/{target}/playbooks/{target}.yml")[0]
-            self.assertIn("require_protected_opt.yml", play["pre_tasks"][0]["ansible.builtin.import_tasks"])
-            self.assertIn("always", play["pre_tasks"][0]["tags"])
+            repair, guard = play["pre_tasks"][:2]
+            self.assertIn("repair_protected_directory_modes.yml", repair["ansible.builtin.import_tasks"])
+            self.assertEqual(repair["when"], ["live_host_provisioning | default(false) | bool",
+                                              "repair_protected_directory_modes | default(false) | bool"])
+            self.assertIn("always", repair["tags"])
+            self.assertIn("require_protected_opt.yml", guard["ansible.builtin.import_tasks"])
+            self.assertIn("always", guard["tags"])
 
     def test_installers_and_validation_receive_directory(self):
         expected = {
@@ -78,6 +90,7 @@ class UbuntuToolcache(unittest.TestCase):
                 task["ansible.builtin.set_fact"]["_validation_build_environment"]
                 for task in iter_tasks(tasks)
                 if "_validation_build_environment" in task.get("ansible.builtin.set_fact", {})
+                and isinstance(task["ansible.builtin.set_fact"]["_validation_build_environment"], dict)
             ]
             found = set()
             for task in iter_tasks(tasks):

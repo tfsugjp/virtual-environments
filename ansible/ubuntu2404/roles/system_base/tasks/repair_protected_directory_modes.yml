@@ -1,0 +1,31 @@
+---
+- name: Require the matching Ubuntu x64 host before repairing directory modes
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] == ubuntu_release
+      - ansible_facts['architecture'] == 'x86_64'
+    fail_msg: "Directory mode repair requires the matching Ubuntu x64 host."
+
+- name: Inspect or repair allowlisted system directory modes
+  ansible.builtin.script:
+    cmd: >-
+      {{ (playbook_dir ~ '/../../../images/ubuntu/scripts/helpers/repair-protected-directories.py') | quote }}
+      {{ '--dry-run' if ansible_check_mode else '--apply' }}
+      --path /opt --path /usr/share --path /usr/local/bin
+    executable: /usr/bin/python3 -I
+  become: true
+  check_mode: false
+  register: _protected_directory_mode_repair
+  changed_when: >-
+    (_protected_directory_mode_repair.rc | default(1)) == 0 and
+    (((_protected_directory_mode_repair.stdout | from_json).directories
+      | selectattr('change') | list | length > 0) if ansible_check_mode else
+     ((_protected_directory_mode_repair.stdout | from_json).changed | length > 0))
+
+- name: Display the protected directory repair record
+  ansible.builtin.debug:
+    msg: "Protected directory repair record: {{ (_protected_directory_mode_repair.stdout | from_json).record }}"
+  when:
+    - not ansible_check_mode
+    - (_protected_directory_mode_repair.stdout | from_json).record is not none

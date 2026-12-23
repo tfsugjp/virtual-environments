@@ -164,6 +164,35 @@ class BuildToolcache(unittest.TestCase):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "normalized"):
                 self.check(path)
 
+    def test_missing_ancestors_are_allowed_only_below_protected_directories(self):
+        missing = self.cache / "missing" / "nested" / "cache"
+        self.check(missing)
+
+        for mode in (0o775, 0o757, 0o777):
+            with self.subTest(mode=oct(mode)):
+                self.cache.chmod(mode)
+                with self.assertRaisesRegex(ValueError, "writable"):
+                    self.check(missing)
+        self.cache.chmod(0o755)
+        self.fs.owners[str(self.cache)] = 1001
+        with self.assertRaisesRegex(ValueError, "owned by root"):
+            self.check(missing)
+        self.fs.owners.clear()
+        self.fs.acls[str(self.cache)] = ["system.posix_acl_default"]
+        with self.assertRaisesRegex(ValueError, "Default ACL"):
+            self.check(missing)
+        self.fs.acls.clear()
+
+        alias = self.base / "alias"
+        for target in (self.cache, self.base / "missing"):
+            with self.subTest(target=target):
+                alias.symlink_to(target, target_is_directory=True)
+                try:
+                    with self.assertRaisesRegex(ValueError, "symlink"):
+                        self.check(alias / "missing" / "cache")
+                finally:
+                    alias.unlink()
+
     def test_local_bin_resolves_protected_links_and_rejects_unsafe_entries(self):
         directory = self.cache / "bin"
         directory.mkdir()
@@ -223,6 +252,48 @@ class BuildToolcache(unittest.TestCase):
         self.fs.owners[str(self.cache)] = 1001
         with self.assertRaisesRegex(ValueError, "owned by root"):
             CHECKER.check_local_bin(str(directory))
+
+    def test_provisioning_bin_rejects_shared_and_unprotected_targets(self):
+        directory = self.cache / "bin"
+        directory.mkdir()
+        library = self.cache / "lib"
+        library.mkdir()
+        tool = library / "tool"
+        tool.write_text("tool")
+        tool.chmod(0o755)
+        link = directory / "tool"
+        link.symlink_to("../lib/tool")
+        CHECKER.check_provisioning_bin(str(directory))
+
+        for target in ("/usr/local/bin/tool", "/usr/local/sbin/tool"):
+            with self.subTest(target=target):
+                link.unlink()
+                link.symlink_to(target)
+                with self.assertRaisesRegex(ValueError, "shared executable directory"):
+                    CHECKER.check_provisioning_bin(str(directory))
+        link.unlink()
+        link.symlink_to("../lib/tool")
+        tool.chmod(0o775)
+        with self.assertRaisesRegex(ValueError, "writable"):
+            CHECKER.check_provisioning_bin(str(directory))
+        tool.chmod(0o755)
+        self.fs.owners[str(link)] = 1001
+        with self.assertRaisesRegex(ValueError, "symbolic link"):
+            CHECKER.check_provisioning_bin(str(directory))
+
+    def test_missing_provisioning_bin_requires_protected_ancestors(self):
+        missing = self.cache / "missing" / "bin"
+        CHECKER.check_provisioning_bin(str(missing))
+        self.fs.modes[str(self.cache)] = stat.S_IFDIR | 0o777
+        with self.assertRaisesRegex(ValueError, "writable"):
+            CHECKER.check_provisioning_bin(str(missing))
+        self.fs.modes.clear()
+        alias = self.cache / "missing"
+        alias.symlink_to(self.base / "does-not-exist", target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            CHECKER.check_provisioning_bin(str(missing))
+        with self.assertRaisesRegex(ValueError, "normalized"):
+            CHECKER.check_provisioning_bin(str(self.cache) + "/../bin")
 
     def test_writable_set_id_and_unowned_entries_are_rejected(self):
         data = self.cache / "tool"
@@ -346,6 +417,89 @@ class BuildToolcache(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Absolute link"):
             CHECKER.check_link("/opt/hostedtoolcache", "bin/start",
                                "/opt/hostedtoolcache/bin/tool", entries, True)
+
+    def test_staged_provisioning_tree_validates_links_against_final_location(self):
+        destination = "/opt/runner-provisioning/swift"
+        (self.cache / "bin").mkdir()
+        tool = self.cache / "bin" / "swift"
+        tool.write_text("swift")
+        tool.chmod(0o755)
+        link = self.cache / "bin" / "swift-link"
+        link.symlink_to(destination + "/bin/swift")
+        CHECKER.check_build_toolcache(str(self.cache), logical_root=destination)
+        with self.assertRaisesRegex(ValueError, "Absolute link"):
+            self.check()
+        link.unlink()
+        for target in (destination + "/../other", "/usr/local/bin/swift", destination + "-other/bin/swift"):
+            with self.subTest(target=target):
+                link.symlink_to(target)
+                try:
+                    with self.assertRaises(ValueError):
+                        CHECKER.check_build_toolcache(str(self.cache), logical_root=destination)
+                finally:
+                    link.unlink()
+
+    def test_provisioning_tree_names_are_limited_to_managed_destinations(self):
+        root = "/opt/runner-provisioning/"
+        for name in ("swift", "lib/lein", "mssql-tools", "cmake-3.31.2", "julia1.11.7",
+                     "powershell-modules", "powershell-az-modules", "lldb-13", "lldb-22", "lldb-29"):
+            with self.subTest(name=name):
+                self.assertTrue(CHECKER.is_provisioning_tree(root + name))
+        for name in ("", "../other", "swift/../other", "swift/child", "bin", "cmake-latest", "julia",
+                     "powershell-modules/child", "powershell-az-modules-other", "lldb-12", "lldb-30",
+                     "lldb-022", "lldb-22/child"):
+            with self.subTest(name=name):
+                self.assertFalse(CHECKER.is_provisioning_tree(root + name))
+
+    def test_browser_sandbox_setuid_is_limited_to_exact_tree_paths(self):
+        info = mock.Mock(st_uid=0, st_mode=stat.S_IFREG | 0o4755)
+        path = "/opt/runner-provisioning/chrome/chrome-sandbox"
+        CHECKER.check_owner_and_mode(path, info, allow_browser_sandbox=True)
+        for candidate, allow in ((path, False), (path + "-other", True),
+                                 ("/opt/runner-provisioning/edge/msedge", True)):
+            with self.subTest(path=candidate, allow=allow), self.assertRaisesRegex(ValueError, "Set-ID"):
+                CHECKER.check_owner_and_mode(candidate, info, allow_browser_sandbox=allow)
+        info.st_mode = stat.S_IFREG | 0o4775
+        with self.assertRaisesRegex(ValueError, "writable"):
+            CHECKER.check_owner_and_mode(path, info, allow_browser_sandbox=True)
+
+    def test_private_jdk_link_must_match_the_exact_cache_version(self):
+        cache = "Java_Temurin-Hotspot_jdk/21.0.8-9.0.LTS/arm64"
+        target = "/opt/runner-provisioning/jdk-21-21.0.8-9.0.LTS"
+        with mock.patch.object(CHECKER, "check_build_toolcache") as check_tree:
+            with mock.patch.object(os.path, "lexists", return_value=True):
+                CHECKER.check_link(str(self.cache), cache, target, {}, True)
+                check_tree.assert_called_once_with(target, allow_jdk_link=False)
+                for name, dest, allow in ((cache, target + "1", True),
+                                          (cache, target.replace("jdk-21-", "jdk-17-"), True),
+                                          (cache, target, False)):
+                    with self.subTest(name=name, dest=dest, allow=allow), self.assertRaisesRegex(ValueError, "Absolute link"):
+                        CHECKER.check_link(str(self.cache), name, dest, {}, allow)
+            with mock.patch.object(os.path, "lexists", return_value=False):
+                with self.assertRaisesRegex(ValueError, "Missing JDK target"):
+                    CHECKER.check_link(str(self.cache), cache, target, {}, True)
+
+    def test_pipx_python_links_require_a_protected_distribution_interpreter(self):
+        root = "/opt/runner-provisioning/pipx"
+        entries = {"bin": ("directory", None), "bin/python": ("link", "/usr/bin/python3")}
+        info = mock.Mock(st_mode=stat.S_IFREG | 0o755)
+        with mock.patch.object(CHECKER, "resolve_protected_path", return_value=("/usr/bin/python3.12", info)):
+            with mock.patch.object(CHECKER, "check_mounts") as check_mounts:
+                CHECKER.check_link(root, "bin/python", "/usr/bin/python3", {}, True)
+                CHECKER.check_link(root, "bin/python-link", "python", entries, True)
+                self.assertEqual(check_mounts.call_count, 2)
+        for dest in ("/usr/local/bin/python3", "/usr/bin/bash", "/tmp/python3"):
+            with self.subTest(dest=dest), self.assertRaisesRegex(ValueError, "Absolute link"):
+                CHECKER.check_link(root, "bin/python", dest, {}, True)
+
+    def test_go_targets_require_an_exact_versioned_cache_location(self):
+        root = "/opt/hostedtoolcache/go/1.24.0-rc.1/arm64"
+        for name in ("go", "gofmt"):
+            self.assertEqual(CHECKER.go_toolcache_root(f"{root}/bin/{name}"), root)
+        for path in (f"{root}/bin/other", f"{root}/../bin/go", "/usr/local/bin/go",
+                     "/opt/hostedtoolcache/go/latest/x64/bin/go"):
+            with self.subTest(path=path):
+                self.assertIsNone(CHECKER.go_toolcache_root(path))
 
     def test_external_protected_file_must_be_regular_owned_and_unlinked(self):
         target = self.cache / "cacerts"

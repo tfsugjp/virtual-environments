@@ -5,16 +5,33 @@
 ################################################################################
 
 # Source the helpers for use with the script
-source $HELPER_SCRIPTS/etc-environment.sh
-source $HELPER_SCRIPTS/os.sh
-source $HELPER_SCRIPTS/install.sh
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+live_host=false
+if [[ $# -gt 1 || (${1:-} != "" && ${1:-} != --live-host) ]]; then
+    echo "Usage: $0 [--live-host]" >&2
+    exit 2
+fi
+[[ ${1:-} != --live-host ]] || live_host=true
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
+source "$HELPER_SCRIPTS/etc-environment.sh"
+source "$HELPER_SCRIPTS/os.sh"
+source "$HELPER_SCRIPTS/install.sh"
+
+install_php_packages() {
+    if [[ "$live_host" == true ]]; then
+        install_live_apt_packages -o APT::Install-Recommends=false -- "$@"
+    else
+        apt-get install --no-install-recommends "$@"
+    fi
+}
 
 # Install PHP
 php_versions=$(get_toolset_value '.php.versions[]')
 
 for version in $php_versions; do
     echo "Installing PHP $version"
-    apt-get install --no-install-recommends \
+    install_php_packages \
         php$version \
         php$version-amqp \
         php$version-apcu \
@@ -61,45 +78,50 @@ for version in $php_versions; do
         # https://php.watch/versions/8.4/imap-unbundled
         # https://php.watch/articles/php-8-5-installation-upgrade-guide-debian-ubuntu
         if [[ $version == "8.1" || $version == "8.3" ]]; then
-            apt-get install --no-install-recommends \
+            install_php_packages \
                 php$version-imap \
                 php$version-opcache
         fi
 
-        apt-get install --no-install-recommends php$version-pcov
+        install_php_packages "php$version-pcov"
 
         # Disable PCOV, as Xdebug is enabled by default
         # https://github.com/krakjoe/pcov#interoperability
         phpdismod -v $version pcov
 
     if [[ $version == "7.2" || $version == "7.3" || $version == "7.4" ]]; then
-        apt-get install --no-install-recommends php$version-recode
+        install_php_packages "php$version-recode"
     fi
 
     if [[ $version != "8.0" && $version != "8.1" && $version != "8.2" && $version != "8.3" && $version != "8.5" ]]; then
-        apt-get install --no-install-recommends php$version-xmlrpc php$version-json
+        install_php_packages "php$version-xmlrpc" "php$version-json"
     fi
 done
 
-apt-get install --no-install-recommends php-pear
+install_php_packages php-pear
 
-apt-get install --no-install-recommends snmp
+install_php_packages snmp
 
 # Install composer
-php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');"
-php -r "if (hash_file('sha384', 'composer-setup.php') === file_get_contents('https://composer.github.io/installer.sig')) { echo 'Installer verified'; } else { echo 'Installer corrupt'; unlink('composer-setup.php'); } echo PHP_EOL;"
-php composer-setup.php
-sudo mv composer.phar /usr/bin/composer
-php -r "unlink('composer-setup.php');"
+stage=$(create_build_toolcache_stage)
+trap 'rm -rf -- "$stage"' EXIT
+installer=$(download_with_retry https://getcomposer.org/installer "$stage/composer-setup.php")
+checksum=$(download_with_retry https://composer.github.io/installer.sig "$stage/composer.sig")
+expected=$(cat "$checksum")
+actual=$(sha384sum "$installer")
+[[ "$expected" =~ ^[[:xdigit:]]{96}$ && "${actual%% *}" == "$expected" ]] || {
+    echo "Composer installer checksum mismatch" >&2; exit 1;
+}
+php "$installer" --install-dir="$stage" --filename=composer
+publish_provisioning_file "$HELPER_SCRIPTS" "$stage/composer" composer
 
 # Add composer bin folder to path
-prepend_etc_environment_path '$HOME/.config/composer/vendor/bin'
-
-#Create composer folder for user to preserve folder permissions
-mkdir -p /etc/skel/.composer
+if [[ "$live_host" != true ]]; then
+    prepend_etc_environment_path '$HOME/.config/composer/vendor/bin'
+fi
 
 # Install phpunit (for PHP)
-wget -q -O phpunit https://phar.phpunit.de/phpunit-8.phar
-install phpunit /usr/local/bin/phpunit
+phpunit=$(download_with_retry https://phar.phpunit.de/phpunit-8.phar "$stage/phpunit")
+publish_provisioning_file "$HELPER_SCRIPTS" "$phpunit" phpunit
 
-invoke_tests "Common" "PHP"
+PATH="$PROVISIONING_BIN:$PATH" invoke_tests "Common" "PHP"

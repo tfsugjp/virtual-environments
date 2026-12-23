@@ -4,6 +4,13 @@
 ##  Desc:  Configure system and environment
 ################################################################################
 
+live_host=false
+case "$#:${1-}" in
+    0:) ;;
+    1:--live-host) live_host=true ;;
+    *) echo "Usage: $0 [--live-host]" >&2; exit 2 ;;
+esac
+
 # Recheck before changing the environment, including on Ansible runs.
 source "$HELPER_SCRIPTS/check-opt-permissions.sh"
 validate_system_directories || exit 1
@@ -21,10 +28,13 @@ set_etc_environment_variable "ImageOS" "${IMAGE_OS}"
 # Set the ACCEPT_EULA variable to Y value to confirm your acceptance of the End-User Licensing Agreement
 set_etc_environment_variable "ACCEPT_EULA" "Y"
 
-# This directory is supposed to be created in $HOME and owned by user(https://github.com/actions/runner-images/issues/491)
-mkdir -p /etc/skel/.config/configstore
+if [[ "$live_host" != true ]]; then
+    # This directory is supposed to be created in $HOME and owned by user(https://github.com/actions/runner-images/issues/491)
+    mkdir -p /etc/skel/.config/configstore
+fi
 set_etc_environment_variable "XDG_CONFIG_HOME" '$HOME/.config'
 
+if [[ "$live_host" != true ]]; then
 # Change waagent entries to use /mnt for swap file when waagent config exists.
 if [[ -f /etc/waagent.conf ]]; then
     sed -i 's/ResourceDisk.Format=n/ResourceDisk.Format=y/g' /etc/waagent.conf
@@ -43,11 +53,13 @@ EOF
 
 # Add localhost alias to ::1 IPv6
 sed -i 's/::1 ip6-localhost ip6-loopback/::1     localhost ip6-localhost ip6-loopback/g' /etc/hosts
+fi
 
 # Jobs use a separate cache. Privileged installers set their own build path.
 set_etc_environment_variable "AGENT_TOOLSDIRECTORY" "/opt/runner-toolcache"
 set_etc_environment_variable "RUNNER_TOOL_CACHE" "/opt/runner-toolcache"
 
+if [[ "$live_host" != true ]]; then
 # https://github.com/actions/runner-images/issues/15108
 # Ubuntu 26.04 no longer reads /etc/sysctl.conf, so kernel parameters go to a sysctl.d drop-in
 sysctl_conf='/etc/sysctl.d/99-runner-images.conf'
@@ -98,34 +110,22 @@ grub_dropin='/etc/default/grub.d/99-runner-performance.cfg'
 mkdir -p "$(dirname "$grub_dropin")"
 echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT rootflags=nobarrier,data=writeback,journal_async_commit,commit=30"' | tee "$grub_dropin"
 update-grub
+fi
 
 # Create the test command only in a protected directory.
-validate_opt_directory /usr/local/bin
 validate_build_toolcache_stage "$HELPER_SCRIPTS" "$HELPER_SCRIPTS"
 invoke_tests_target="$HELPER_SCRIPTS/invoke-tests.sh"
-invoke_tests_link=/usr/local/bin/invoke_tests
 if [[ -L "$invoke_tests_target" || ! -f "$invoke_tests_target" ||
       $(stat -c '%u:%h' -- "$invoke_tests_target") != 0:1 ]]; then
     echo "Unexpected test helper: $invoke_tests_target" >&2
     exit 1
 fi
-if [[ -L "$invoke_tests_link" ]]; then
-    if [[ $(stat -c '%u:%h' -- "$invoke_tests_link") != 0:1 ||
-          $(readlink -- "$invoke_tests_link") != "$invoke_tests_target" ]]; then
-        echo "Unexpected test command link: $invoke_tests_link" >&2
-        exit 1
-    fi
-elif [[ -e "$invoke_tests_link" ]]; then
-    echo "Refusing to replace a non-symlink: $invoke_tests_link" >&2
-    exit 1
-fi
-if [[ $(stat -c '%a' -- "$invoke_tests_target") != 755 ]]; then
-    chmod 0755 -- "$invoke_tests_target"
-fi
-if [[ ! -L "$invoke_tests_link" ]]; then
-    ln -sT -- "$invoke_tests_target" "$invoke_tests_link"
-fi
+invoke_tests_stage=$(create_build_toolcache_stage)
+printf '#!/bin/bash\nexec /usr/bin/bash %q "$@"\n' "$invoke_tests_target" > "$invoke_tests_stage/invoke_tests"
+publish_provisioning_binary "$invoke_tests_stage/invoke_tests" invoke_tests
+rm -rf -- "$invoke_tests_stage"
 
+if [[ "$live_host" != true ]]; then
 # Disable motd updates metadata
 sed -i 's/ENABLED=1/ENABLED=0/g' /etc/default/motd-news
 
@@ -167,3 +167,4 @@ fi
 # Disable man-db auto update
 echo "set man-db/auto-update false" | debconf-communicate
 dpkg-reconfigure man-db
+fi

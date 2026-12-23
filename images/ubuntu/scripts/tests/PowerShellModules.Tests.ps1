@@ -24,14 +24,17 @@ Describe "PowerShellModules" {
 
 Describe "AzureModules" {
     $modules = (Get-ToolsetContent).azureModules
-    $modulesRootPath = "/usr/share"
+    $liveHost = $env:LIVE_HOST_PROVISIONING -eq 'true'
+    $modulesRootPath = if ($liveHost) { '/opt/runner-provisioning/powershell-az-modules' } else { '/usr/share' }
 
     foreach ($module in $modules) {
         $moduleName = $module.name
 
         Context "$moduleName" {
             foreach ($version in $module.versions) {
-                $modulePath = Join-Path -Path $modulesRootPath -ChildPath "${moduleName}_${version}"
+                $modulePath = if ($liveHost) { $modulesRootPath } else {
+                    Join-Path -Path $modulesRootPath -ChildPath "${moduleName}_${version}"
+                }
                 $moduleInfo = @{ moduleName = $moduleName; modulePath = $modulePath; expectedVersion = $version }
 
                 It "<expectedVersion> exists in modules directory" -TestCases $moduleInfo {

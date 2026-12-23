@@ -4,7 +4,22 @@
 ##  Desc:  Configure apt, install jq and apt-fast packages.
 ################################################################################
 
+live_host=false
+case "$#:${1-}" in
+    0:) ;;
+    1:--live-host) live_host=true ;;
+    *) echo "Usage: $0 [--live-host]" >&2; exit 2 ;;
+esac
+
 source $HELPER_SCRIPTS/os.sh
+
+if [[ "$live_host" == true ]]; then
+    # Keep automatic updates and the host's APT policies intact.
+    source "$HELPER_SCRIPTS/install.sh"
+    update_live_apt_cache
+    install_live_apt_packages jq
+    exit 0
+fi
 
 # Stop and disable apt-daily upgrade services;
 systemctl stop apt-daily.timer

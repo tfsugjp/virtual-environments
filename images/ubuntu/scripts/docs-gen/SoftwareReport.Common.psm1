@@ -118,6 +118,9 @@ function Get-LernaVersion {
 }
 
 function Get-HomebrewVersion {
+    if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+        return 'Unavailable (not provisioned on live hosts)'
+    }
     $result = Get-CommandResult "/home/linuxbrew/.linuxbrew/bin/brew --version"
     $result.Output -match "Homebrew (?<version>\d+\.\d+\.\d+)" | Out-Null
     return $Matches.version
@@ -238,30 +241,78 @@ function Get-StackVersion {
 
 function Get-PowerShellModules {
     [Array] $result = @()
+    $previousModulePath = $env:PSModulePath
+    try {
+        if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+            foreach ($tree in @("$PSHOME/Modules", '/opt/runner-provisioning/powershell-modules',
+                    '/opt/runner-provisioning/powershell-az-modules')) {
+                Assert-LiveReportProtectedTree -Path $tree
+            }
+            $env:PSModulePath = @('/opt/runner-provisioning/powershell-az-modules',
+                '/opt/runner-provisioning/powershell-modules', "$PSHOME/Modules") -join ':'
+            [Array] $azureInstalledModules = Get-ChildItem -LiteralPath "/opt/runner-provisioning/powershell-az-modules/Az" -Directory -ErrorAction SilentlyContinue |
+                ForEach-Object { $_.Name }
+        } else {
+            [Array] $azureInstalledModules = Get-ChildItem -Path "/usr/share/az_*" -Directory | ForEach-Object { $_.Name.Split("_")[1] }
+        }
+        if ($azureInstalledModules.Count -gt 0) {
+            $result += [ToolVersionsListNode]::new("Az", $azureInstalledModules, "^\d+\.\d+", "Inline")
+        }
 
-    [Array] $azureInstalledModules = Get-ChildItem -Path "/usr/share/az_*" -Directory | ForEach-Object { $_.Name.Split("_")[1] }
-    if ($azureInstalledModules.Count -gt 0) {
-        $result += [ToolVersionsListNode]::new("Az", $azureInstalledModules, "^\d+\.\d+", "Inline")
-    }
-
-    (Get-ToolsetContent).powershellModules.name | ForEach-Object {
-        $moduleName = $_
-        $moduleVersions = Get-Module -Name $moduleName -ListAvailable | Select-Object -ExpandProperty Version | Sort-Object -Unique
-        $result += [ToolVersionsListNode]::new($moduleName, $moduleVersions, "^\d+", "Inline")
+        (Get-ToolsetContent).powershellModules.name | ForEach-Object {
+            $moduleName = $_
+            $moduleVersions = Get-Module -Name $moduleName -ListAvailable | Select-Object -ExpandProperty Version | Sort-Object -Unique
+            $result += [ToolVersionsListNode]::new($moduleName, $moduleVersions, "^\d+", "Inline")
+        }
+    } finally {
+        $env:PSModulePath = $previousModulePath
     }
 
     return $result
 }
 
+function Assert-LiveReportProtectedTree {
+    param([Parameter(Mandatory)] [string]$Path)
+    if ([string]::IsNullOrWhiteSpace($env:HELPER_SCRIPTS)) { throw 'HELPER_SCRIPTS is required for live reporting.' }
+    & /usr/bin/python3 -I "$env:HELPER_SCRIPTS/check-build-toolcache.py" $Path
+    if ($LASTEXITCODE -ne 0) { throw "Protected report path failed validation: $Path" }
+}
+
+function Assert-LiveReportProvisioningBin {
+    foreach ($path in @('--provisioning-bin', '/opt/runner-provisioning/dotnet', '/opt/runner-provisioning/dotnet-tools')) {
+        Assert-LiveReportProtectedTree -Path $path
+    }
+}
+
 function Get-DotNetCoreSdkVersions {
-    $dotNetCoreSdkVersion = dotnet --list-sdks list | ForEach-Object { $_ | Get-StringPart -Part 0 }
+    if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+        Assert-LiveReportProvisioningBin
+        $dotNetCoreSdkVersion = & /opt/runner-provisioning/bin/dotnet --list-sdks | ForEach-Object { $_ | Get-StringPart -Part 0 }
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot list protected .NET SDKs.' }
+    } else {
+        $dotNetCoreSdkVersion = dotnet --list-sdks list | ForEach-Object { $_ | Get-StringPart -Part 0 }
+    }
     return $dotNetCoreSdkVersion
 }
 
 function Get-DotnetTools {
-    $env:PATH = "/etc/skel/.dotnet/tools:$($env:PATH)"
     $dotnetTools = (Get-ToolsetContent).dotnet.tools
 
+    if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+        Assert-LiveReportProvisioningBin
+        return $dotnetTools | ForEach-Object {
+            $name = $_.name
+            if ($name -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$' -or $_.getversion -ne "$name --version") {
+                throw "Invalid protected .NET tool version command: $name"
+            }
+            $command = "/opt/runner-provisioning/bin/$name"
+            $version = & $command --version
+            if ($LASTEXITCODE -ne 0) { throw "Cannot get protected .NET tool version: $name" }
+            [ToolVersionNode]::new($name, $version)
+        }
+    }
+
+    $env:PATH = "/etc/skel/.dotnet/tools:$($env:PATH)"
     return $dotnetTools | ForEach-Object {
         $version = Invoke-Expression $_.getversion
         return [ToolVersionNode]::new($_.name, $version)

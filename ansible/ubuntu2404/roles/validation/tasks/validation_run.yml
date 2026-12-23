@@ -53,10 +53,72 @@
   no_log: true
   when: _validation_android_sdk.stat.isdir | default(false)
 
+- name: Verify the protected Haskell installation for validation
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - "{{ helper_script_folder }}/check-build-toolcache.py"
+      - /usr/local/.ghcup
+  become: true
+  changed_when: false
+
+- name: Require the protected Haskell executables
+  ansible.builtin.stat:
+    path: "/usr/local/.ghcup/bin/{{ item }}"
+    follow: true
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - ghcup
+    - cabal
+    - ghc
+  become: true
+  register: _validation_haskell_executables
+
+- name: Require executable Haskell tools
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - item.stat.executable | default(false)
+    fail_msg: "The protected Haskell installation is incomplete."
+  loop: "{{ _validation_haskell_executables.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Verify protected PowerShell module trees for live validation
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - "{{ helper_script_folder }}/check-build-toolcache.py"
+      - "{{ item }}"
+  loop:
+    - /opt/runner-provisioning/powershell-az-modules
+    - /opt/runner-provisioning/powershell-modules
+    - /opt/microsoft/powershell/7/Modules
+  become: true
+  changed_when: false
+  when: live_host_provisioning | default(false) | bool
+
+- name: Verify the protected provisioning bin for live validation
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - "{{ helper_script_folder }}/check-build-toolcache.py"
+      - --provisioning-bin
+  become: true
+  changed_when: false
+  when: live_host_provisioning | default(false) | bool
+
 - name: Set the protected validation environment
   ansible.builtin.set_fact:
     _validation_build_environment:
-      PATH: /usr/local/share/vcpkg:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+      PATH: /usr/local/share/vcpkg:/usr/local/.ghcup/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/runner-provisioning/bin
+      HELPER_SCRIPTS: "{{ helper_script_folder }}"
+      GHCUP_INSTALL_BASE_PREFIX: /usr/local
       AGENT_TOOLSDIRECTORY: "{{ agent_tools_directory }}"
       RUNNER_TOOL_CACHE: "{{ agent_tools_directory }}"
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -71,6 +133,17 @@
       GIT_CONFIG_KEY_0: safe.directory
       GIT_CONFIG_VALUE_0: /usr/local/share/vcpkg
       ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE: /opt/actionarchivecache
+  no_log: true
+
+- name: Use protected PowerShell modules for live validation
+  ansible.builtin.set_fact:
+    _validation_build_environment: >-
+      {{ _validation_build_environment | combine({
+        'LIVE_HOST_PROVISIONING': 'true',
+        'PSModulePath': '/opt/runner-provisioning/powershell-az-modules:/opt/runner-provisioning/powershell-modules:/opt/microsoft/powershell/7/Modules',
+        'PATH': '/usr/local/share/vcpkg:/opt/runner-provisioning/bin:/usr/local/.ghcup/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+      }) }}
+  when: live_host_provisioning | default(false) | bool
   no_log: true
 
 - name: Ensure image folder exists (validation)
@@ -282,11 +355,34 @@
 
 - name: Configure the selected runner's runtime environment
   ansible.builtin.include_tasks: runner_runtime_environment.yml
+  vars:
+    _runtime_unit_name: "{{ _runner_service_name }}"
+    _runtime_service_user: gha-runner
   when:
+    - not (live_host_provisioning | default(false) | bool)
     - _runner_service_name | default('') | length > 0
     - _runner_working_directory is defined
     - _runner_environment is defined
     - _runner_environment is not skipped
+
+- name: Discover live runner services
+  ansible.builtin.service_facts:
+  when: live_host_provisioning | default(false) | bool
+
+- name: Configure each live runner's runtime environment
+  ansible.builtin.include_tasks: runner_runtime_environment.yml
+  vars:
+    _runtime_unit_name: "{{ _live_runtime_unit }}"
+    _runtime_service_user: "{{ 'gha-runner' if _live_runtime_unit is match('^actions[.]runner[.]') else 'azpagent' }}"
+  loop: >-
+    {{ ansible_facts.services | default({}) | dict2items | map(attribute='key')
+       | select('match', '^(actions[.]runner|vsts[.]agent)[.][A-Za-z0-9_.:-]+[.]service$')
+       | sort | list }}
+  loop_control:
+    loop_var: _live_runtime_unit
+  when:
+    - not ansible_check_mode
+    - live_host_provisioning | default(false) | bool
 
 - name: Post-build validation
   ansible.builtin.shell: "{{ installer_script_folder }}/post-build-validation.sh"

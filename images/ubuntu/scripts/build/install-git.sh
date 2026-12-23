@@ -4,9 +4,26 @@
 ##  Desc:  Install Git and Git-FTP
 ################################################################################
 
+live_host=false
+case "$#:${1-}" in
+    0:) ;;
+    1:--live-host) live_host=true ;;
+    *) echo "Usage: $0 [--live-host]" >&2; exit 2 ;;
+esac
+
+if [[ $live_host == true ]]; then
+    export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    source "$HELPER_SCRIPTS/install.sh"
+    # Keep existing sources, Git configuration and host keys intact.
+    update_live_apt_cache
+    install_live_apt_packages -- git git-ftp
+    invoke_tests "Tools" "Git"
+    exit 0
+fi
+
 # Source the helpers for use with the script
-source $HELPER_SCRIPTS/install.sh
-source $HELPER_SCRIPTS/os.sh
+source "$HELPER_SCRIPTS/install.sh"
+source "$HELPER_SCRIPTS/os.sh"
 
 GIT_REPO="ppa:git-core/ppa"
 

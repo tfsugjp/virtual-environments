@@ -164,6 +164,36 @@ class RuntimeToolcacheSync(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Absolute source symlink"):
             self.sync()
 
+    def test_private_java_link_requires_exact_version_and_validated_tree(self):
+        version = "11.0.33-100000001"
+        java = self.source / "Java_Temurin-Hotspot_jdk" / version
+        java.mkdir(parents=True)
+        target = f"/opt/runner-provisioning/jdk-11-{version}"
+        (java / "x64").symlink_to(target, target_is_directory=True)
+        (java / "x64.complete").touch()
+        with mock.patch.object(SYNC, "validate_jdk_target") as ancestors, \
+                mock.patch.object(SYNC, "validate_private_jdk_tree") as tree:
+            self.assertEqual(self.sync(), {"published": 1, "existing": 0})
+            ancestors.assert_called_with(target, os.geteuid())
+            tree.assert_called_with(target)
+            self.assertEqual(os.readlink(self.runtime / "Java_Temurin-Hotspot_jdk" / version / "x64"), target)
+            tree.side_effect = ValueError("unsafe JDK tree")
+            with self.assertRaisesRegex(ValueError, "unsafe JDK tree"):
+                self.sync()
+
+        path = f"Java_Temurin-Hotspot_jdk/{version}/x64"
+        for name, destination, layout in (
+            (path, target.replace("jdk-11-", "jdk-17-"), "toolcache"),
+            (path, target.replace("100000001", "100000002"), "toolcache"),
+            (path, target + "/../other", "toolcache"),
+            (path, target.replace("/opt/runner-provisioning/", "/tmp/"), "toolcache"),
+            (path, target, "snapshot"),
+            (path.replace("/x64", "/other"), target, "toolcache"),
+        ):
+            with self.subTest(name=name, destination=destination, layout=layout):
+                with self.assertRaisesRegex(ValueError, "Absolute source symlink"):
+                    SYNC.map_link(destination, str(Path(name).parent), name, os.geteuid(), str(self.source), layout)
+
     def test_repeated_version_compares_relocated_arch_link(self):
         version = self.source / "Node" / "20.1.0"
         (version / "actual-x64").mkdir(parents=True)
@@ -260,6 +290,68 @@ class RuntimeToolcacheSync(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertEqual((second / "bin" / "tool").read_text(), "second release")
         self.assertEqual((first / "bin" / "tool").read_text(), "runner changes")
+
+    def test_snapshot_ignores_timestamps_but_detects_same_size_content_changes(self):
+        source_file = self.source / "tool"
+        source_file.write_text("first")
+        first = Path(self.sync(layout="snapshot"))
+        original = source_file.stat()
+        os.utime(source_file, ns=(original.st_atime_ns, original.st_mtime_ns + 2_000_000_000))
+        self.assertEqual(Path(self.sync(layout="snapshot")), first)
+
+        touched = source_file.stat()
+        source_file.write_text("other")
+        os.utime(source_file, ns=(touched.st_atime_ns, touched.st_mtime_ns))
+        second = Path(self.sync(layout="snapshot"))
+        self.assertNotEqual(second, first)
+        self.assertEqual((first / "tool").read_text(), "first")
+        self.assertEqual((second / "tool").read_text(), "other")
+
+    def test_snapshot_rejects_content_changed_during_copy(self):
+        source_file = self.source / "tool"
+        source_file.write_text("first")
+        original = source_file.stat()
+        copy_directory = SYNC.copy_directory
+
+        def copy_then_change(*args, **kwargs):
+            copy_directory(*args, **kwargs)
+            source_file.write_text("other")
+            os.utime(source_file, ns=(original.st_atime_ns, original.st_mtime_ns))
+
+        with mock.patch.object(SYNC, "copy_directory", side_effect=copy_then_change):
+            with self.assertRaisesRegex(ValueError, "changed during snapshot copy"):
+                self.sync(layout="snapshot")
+        self.assertEqual(list(self.runtime.iterdir()), [])
+
+    def test_snapshot_fingerprint_does_not_follow_replaced_file(self):
+        source_file = self.source / "tool"
+        source_file.write_text("first")
+        outside = self.root / "outside"
+        outside.write_text("private")
+        real_open = os.open
+
+        def replace_before_open(path, flags, *args, **kwargs):
+            if path == "tool" and kwargs.get("dir_fd") is not None:
+                source_file.unlink()
+                source_file.symlink_to(outside)
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(SYNC.os, "open", side_effect=replace_before_open):
+            with self.assertRaises(OSError):
+                self.sync(layout="snapshot")
+        self.assertEqual(outside.read_text(), "private")
+        self.assertEqual(list(self.runtime.iterdir()), [])
+
+    def test_identity_file_and_toolcache_keep_metadata_fingerprints(self):
+        (self.source / ".build-id").write_text("a" * 64 + "\n")
+        (self.source / "tool").write_text("first")
+        with mock.patch.object(SYNC, "fingerprint_file", side_effect=AssertionError("unexpected content read")):
+            self.assertEqual(Path(self.sync(layout="snapshot", identity_file=".build-id")).name, "a" * 64)
+        (self.source / ".build-id").unlink()
+        (self.source / "tool").unlink()
+        self.version()
+        with mock.patch.object(SYNC, "fingerprint_file", side_effect=AssertionError("unexpected content read")):
+            self.assertEqual(self.sync(), {"published": 1, "existing": 0})
 
     def test_snapshot_maps_internal_absolute_links(self):
         target = self.source / "bin" / "tool"

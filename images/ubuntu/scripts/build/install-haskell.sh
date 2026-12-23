@@ -77,6 +77,8 @@ export HOME=/root USER=root LOGNAME=root
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_RUNTIME_DIR
 unset GHCUP_USE_XDG_DIRS SUDO_USER SUDO_UID SUDO_GID
 export BOOTSTRAP_HASKELL_NONINTERACTIVE=1
+export BOOTSTRAP_HASKELL_MINIMAL=1
+export BOOTSTRAP_HASKELL_INSTALL_NO_STACK=1
 export BOOTSTRAP_HASKELL_INSTALL_NO_STACK_HOOK=1
 export GHCUP_INSTALL_BASE_PREFIX=/usr/local
 export BOOTSTRAP_HASKELL_GHC_VERSION=0
@@ -86,14 +88,16 @@ skel_link=/etc/skel/.ghcup
 
 # Validate all paths before changing the environment or downloading scripts.
 validate_ghcup_tree "$ghcup_root"
-for directory in /etc /etc/skel /usr/local/bin /root /run; do
+for directory in /etc /etc/skel /root /run; do
     validate_protected_directory "$directory"
 done
 validate_protected_file /etc/environment
-validate_protected_file /usr/local/bin/stack
+validate_ghcup_skeleton_link "$skel_link" "$ghcup_root"
 validate_ghcup_skeleton_link "$skel_link" "$ghcup_root"
 
 source "$HELPER_SCRIPTS/etc-environment.sh"
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
 set_etc_environment_variable "BOOTSTRAP_HASKELL_NONINTERACTIVE" "$BOOTSTRAP_HASKELL_NONINTERACTIVE"
 set_etc_environment_variable "GHCUP_INSTALL_BASE_PREFIX" "$GHCUP_INSTALL_BASE_PREFIX"
 
@@ -149,10 +153,9 @@ fi
 
 # Install Stack using its upstream bootstrap script.
 download_bootstrap https://get.haskellstack.org/ "$bootstrap_dir/stack.sh"
-validate_protected_file /usr/local/bin/stack
-bash "$bootstrap_dir/stack.sh" -f
-validate_protected_file /usr/local/bin/stack
+bash "$bootstrap_dir/stack.sh" -f -d "$bootstrap_dir"
+publish_provisioning_binary "$bootstrap_dir/stack" stack
 validate_ghcup_tree "$ghcup_root"
 
 # The test helper needs the protected system Stack binary on PATH.
-PATH="$PATH:/usr/local/bin" bash "$HELPER_SCRIPTS/invoke-tests.sh" Haskell
+PATH="$PROVISIONING_BIN:$PATH" /usr/bin/bash "$HELPER_SCRIPTS/invoke-tests.sh" Haskell

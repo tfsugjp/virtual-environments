@@ -1,54 +1,43 @@
 #!/bin/bash -e
 ################################################################################
 ##  File:  install-google-cloud-cli.sh
-##  Desc:  Install the Google Cloud CLI
+##  Desc:  Install the Google Cloud CLI in the protected provisioning prefix
 ################################################################################
 
-source $HELPER_SCRIPTS/install.sh
-source $HELPER_SCRIPTS/os.sh
+source "$HELPER_SCRIPTS/install.sh"
+source "$HELPER_SCRIPTS/os.sh"
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
 
-REPO_URL="https://packages.cloud.google.com/apt"
-
-if is_ubuntu26_arm64; then
-    # Install from tarball, ubuntu 26.04 arm64 package from apt requires python3 < 3.14
-    tarball_url="https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-linux-arm.tar.gz"
-    tarball_path=$(download_with_retry "$tarball_url")
-
-    tar -xzf "$tarball_path" -C /opt
-    rm -f "$tarball_path"
-
-    # Run the bundled installer without modifying PATH/rc files
-    /opt/google-cloud-sdk/install.sh --quiet --usage-reporting false \
-        --path-update false --bash-completion false --command-completion false
-
-    /opt/google-cloud-sdk/bin/gcloud components install --quiet anthoscli
-
-    # Create symlinks in /usr/bin
-    gcloud_bins=(
-        anthoscli
-        bq
-        docker-credential-gcloud
-        gcloud
-        gcloud-crc32c
-        git-credential-gcloud.sh
-        gsutil
-    )
-    for bin in "${gcloud_bins[@]}"; do
-        ln -sf "/opt/google-cloud-sdk/bin/${bin}" "/usr/bin/${bin}"
-    done
+if is_x64; then
+    cloud_arch=x86_64
+elif is_arm64; then
+    cloud_arch=arm
 else
-    # Install the Google Cloud CLI via apt
-    echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] $REPO_URL cloud-sdk main" > /etc/apt/sources.list.d/google-cloud-sdk.list
-    wget -qO- https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor > /usr/share/keyrings/cloud.google.gpg
-    apt-get update
-    apt-get install google-cloud-cli
-
-    # remove apt
-    rm /etc/apt/sources.list.d/google-cloud-sdk.list
-    rm /usr/share/keyrings/cloud.google.gpg
-
-    # add repo to the apt-sources.txt
-    echo "google-cloud-sdk $REPO_URL" >> $HELPER_SCRIPTS/apt-sources.txt
+    echo "Unsupported architecture" >&2
+    exit 1
 fi
 
-invoke_tests "CLI.Tools" "Google Cloud CLI"
+# The APT package can resolve to an old shared SDK tree. Use the vendor archive
+# so privileged commands execute only from the protected provisioning prefix.
+cloud_root="$PROVISIONING_PREFIX/google-cloud-sdk"
+validate_build_toolcache_stage "$HELPER_SCRIPTS" "$cloud_root"
+installer_stage=$(create_build_toolcache_stage)
+trap 'rm -rf -- "$installer_stage"' EXIT
+if [[ ! -d "$cloud_root" ]]; then
+    archive=$(download_with_retry "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-linux-${cloud_arch}.tar.gz" "$installer_stage/cloud.tar.gz")
+    tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$installer_stage"
+    validate_build_toolcache_stage "$HELPER_SCRIPTS" "$installer_stage/google-cloud-sdk"
+    mv -T -- "$installer_stage/google-cloud-sdk" "$cloud_root"
+    HOME=/root CLOUDSDK_CONFIG="$installer_stage/config" "$cloud_root/install.sh" \
+        --quiet --usage-reporting false --path-update false --bash-completion false --command-completion false
+fi
+
+HOME=/root CLOUDSDK_CONFIG="$installer_stage/config" "$cloud_root/bin/gcloud" components install --quiet anthoscli
+validate_build_toolcache_stage "$HELPER_SCRIPTS" "$cloud_root"
+for name in anthoscli bq docker-credential-gcloud gcloud gcloud-crc32c git-credential-gcloud.sh gsutil; do
+    target=$(realpath -e -- "$cloud_root/bin/$name")
+    link_provisioning_tool "$target" "$name"
+done
+
+PATH="$PROVISIONING_BIN:$PATH" invoke_tests "CLI.Tools" "Google Cloud CLI"

@@ -5,13 +5,29 @@
 ################################################################################
 
 # Source the helpers for use with the script
-source $HELPER_SCRIPTS/install.sh
-source $HELPER_SCRIPTS/etc-environment.sh
-source $HELPER_SCRIPTS/os.sh
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
+source "$HELPER_SCRIPTS/install.sh"
+source "$HELPER_SCRIPTS/etc-environment.sh"
+source "$HELPER_SCRIPTS/os.sh"
+
+live_host=false
+if [[ $# -gt 1 || (${1:-} != "" && ${1:-} != --live-host) ]]; then
+  echo "Usage: $0 [--live-host]" >&2
+  exit 2
+fi
+if [[ ${1:-} == --live-host ]]; then
+  live_host=true
+  source "$HELPER_SCRIPTS/live-apt-sources.sh"
+  trap cleanup_live_apt_sources EXIT
+  prepare_live_apt_sources
+fi
 
 # Install
 image_label="ubuntu$(lsb_release -rs)"
 swift_version=$(curl -fsSL "https://api.github.com/repos/apple/swift/releases/latest" | jq -r '.tag_name | match("[0-9.]+").string')
+[[ "$swift_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid Swift version" >&2; exit 1; }
 
 if is_x64; then
   swift_release_name="swift-${swift_version}-RELEASE-${image_label}"
@@ -24,9 +40,35 @@ else
   exit 1
 fi
 
+SWIFT_INSTALL_ROOT="$PROVISIONING_PREFIX/swift"
+swift_bin_root="$SWIFT_INSTALL_ROOT/usr/bin"
+if [[ -e $SWIFT_INSTALL_ROOT || -L $SWIFT_INSTALL_ROOT ]]; then
+  validate_build_toolcache_stage "$HELPER_SCRIPTS" "$SWIFT_INSTALL_ROOT"
+  [[ -x $swift_bin_root/swift ]] || { echo "Incomplete Swift installation" >&2; exit 1; }
+  installed_version=$("$swift_bin_root/swift" --version)
+  if [[ $installed_version == *"Swift version $swift_version"* ]]; then
+    link_provisioning_tool "$(realpath -e -- "$swift_bin_root/swift")" swift
+    link_provisioning_tool "$(realpath -e -- "$swift_bin_root/swiftc")" swiftc
+    set_etc_environment_variable "SWIFT_PATH" "$swift_bin_root"
+    PATH="$PROVISIONING_BIN:$PATH" invoke_tests "Common" "Swift"
+    exit 0
+  fi
+fi
+
 # Stage the download on the root disk: on Ubuntu 26.04 /tmp is a RAM-backed tmpfs
 # that is too small for the toolchain archive and its extracted contents
-download_dir=$(mktemp -d -p /var/tmp)
+download_dir=$(create_build_toolcache_stage)
+cleanup_swift_install() {
+  if [[ $download_dir == /opt/.build-toolcache.* && -d $download_dir && ! -L $download_dir ]]; then
+    rm -rf -- "$download_dir"
+  fi
+  if $live_host; then
+    cleanup_live_apt_sources
+  fi
+}
+trap cleanup_swift_install EXIT
+install -d -m 0700 "$download_dir/gnupg"
+export GNUPGHOME="$download_dir/gnupg"
 archive_path=$(download_with_retry "$archive_url" "${download_dir}/${swift_release_name}.tar.gz")
 
 # Verifying PGP signature using official Swift PGP key. Referring to https://www.swift.org/install/linux/#Installation-via-Tarball
@@ -49,24 +91,14 @@ gpg --keyserver hkps://keyserver.ubuntu.com:443 --refresh-keys Swift
 signature_path=$(download_with_retry "${archive_url}.sig" "${archive_path}.sig")
 gpg --verify "$signature_path" "$archive_path"
 
-# Remove Swift PGP public key with temporary keyring
-rm -rf ~/.gnupg
-
-# Extract and install swift
-tar xzf "$archive_path" -C "$download_dir"
-
-SWIFT_INSTALL_ROOT="/usr/share/swift"
-swift_bin_root="$SWIFT_INSTALL_ROOT/usr/bin"
-swift_lib_root="$SWIFT_INSTALL_ROOT/usr/lib"
-
-mv "${download_dir}/${swift_release_name}" $SWIFT_INSTALL_ROOT
-rm -rf "$download_dir"
-mkdir -p /usr/local/lib
-
-ln -s "$swift_bin_root/swift" /usr/local/bin/swift
-ln -s "$swift_bin_root/swiftc" /usr/local/bin/swiftc
-ln -s "$swift_lib_root/libsourcekitdInProc.so" /usr/local/lib/libsourcekitdInProc.so
+# Extract and publish the complete toolchain on the protected filesystem.
+mkdir "$download_dir/payload"
+tar --no-same-owner --no-same-permissions --strip-components=1 -xzf "$archive_path" -C "$download_dir/payload"
+validate_build_toolcache_stage "$HELPER_SCRIPTS" "$download_dir/payload"
+publish_provisioning_tree "$HELPER_SCRIPTS" "$download_dir/payload" swift
+link_provisioning_tool "$(realpath -e -- "$swift_bin_root/swift")" swift
+link_provisioning_tool "$(realpath -e -- "$swift_bin_root/swiftc")" swiftc
 
 set_etc_environment_variable "SWIFT_PATH" "${swift_bin_root}"
 
-invoke_tests "Common" "Swift"
+PATH="$PROVISIONING_BIN:$PATH" invoke_tests "Common" "Swift"

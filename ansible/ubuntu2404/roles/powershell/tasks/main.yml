@@ -7,18 +7,62 @@
     state: present
     update_cache: false
   become: true
+  when: not (live_host_provisioning | default(false) | bool)
+
+- name: Install missing vital APT packages on a live host
+  ansible.builtin.shell: |
+    source {{ (helper_script_folder ~ '/install.sh') | quote }}
+    install_live_apt_packages {{ toolset.apt.vital_packages | map('quote') | join(' ') }}
+  args:
+    executable: /bin/bash
+  become: true
+  register: live_vital_apt_result
+  changed_when: "'0 newly installed' not in live_vital_apt_result.stdout"
+  when: not ansible_check_mode and (live_host_provisioning | default(false) | bool)
 
 - name: Install PowerShell
-  ansible.builtin.shell: "{{ installer_script_folder }}/install-powershell.sh"
+  ansible.builtin.command:
+    cmd: "{{ installer_script_folder }}/install-powershell.sh {{ '--live-host' if (live_host_provisioning | default(false) | bool) else '' }}"
   environment:
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
   become: true
   register: pwsh_install_result
-  changed_when: "'Installing' in pwsh_install_result.stdout or 'installed' in pwsh_install_result.stdout.lower()"
+  changed_when: "'Installing PowerShell' in pwsh_install_result.stdout"
+
+- name: Inspect the PowerShell executable link
+  ansible.builtin.stat:
+    path: /usr/bin/pwsh
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: pwsh_link
+  become: true
+
+- name: Require the expected root-owned PowerShell link
+  ansible.builtin.assert:
+    that:
+      - pwsh_link.stat.islnk | default(false)
+      - (pwsh_link.stat.uid | default(-1)) == 0
+      - (pwsh_link.stat.nlink | default(0)) == 1
+      - >-
+        (pwsh_link.stat.lnk_target | default('')) in
+        ['/opt/microsoft/powershell/7/pwsh', '../../opt/microsoft/powershell/7/pwsh']
+    fail_msg: "PowerShell must link directly to its protected installation."
+
+- name: Verify the protected PowerShell installation before running it
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - "{{ helper_script_folder }}/check-build-toolcache.py"
+      - /opt/microsoft/powershell/7
+  become: true
+  changed_when: false
 
 - name: Verify PowerShell installation
-  ansible.builtin.command: pwsh --version
+  ansible.builtin.command: /usr/bin/pwsh --version
   register: pwsh_version_check
   changed_when: false
   failed_when: pwsh_version_check.rc != 0
@@ -28,16 +72,26 @@
     msg: "PowerShell installed: {{ pwsh_version_check.stdout }}"
 
 - name: Install PowerShell modules
-  ansible.builtin.shell: "pwsh -f {{ item }}"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/pwsh
+      - -NoLogo
+      - -NoProfile
+      - -NonInteractive
+      - -File
+      - "{{ item }}"
   loop:
     - "{{ installer_script_folder }}/Install-PowerShellModules.ps1"
     - "{{ installer_script_folder }}/Install-PowerShellAzModules.ps1"
   environment:
+    LIVE_HOST_PROVISIONING: "{{ (live_host_provisioning | default(false) | bool) | ternary('true', 'false') }}"
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
   become: true
   register: pwsh_modules_result
-  changed_when: "'Installing' in pwsh_modules_result.stdout"
+  changed_when: >-
+    'Installing' in pwsh_modules_result.stdout or
+    'Updated PSModulePath' in pwsh_modules_result.stdout
 
 - name: Display powershell role completion
   ansible.builtin.debug:

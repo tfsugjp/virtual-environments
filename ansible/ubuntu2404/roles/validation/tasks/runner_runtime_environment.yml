@@ -1,55 +1,70 @@
 ---
+- name: Require a supported runner service name and user
+  ansible.builtin.assert:
+    that:
+      - _runtime_unit_name is match('^(actions[.]runner|vsts[.]agent)[.][A-Za-z0-9_.:-]+[.]service$')
+      - _runtime_service_user in ['gha-runner', 'azpagent']
+      - >-
+        (_runtime_unit_name is match('^actions[.]runner[.]') and _runtime_service_user == 'gha-runner') or
+        (_runtime_unit_name is match('^vsts[.]agent[.]') and _runtime_service_user == 'azpagent')
+
 - name: Recheck the selected runner service identity
   ansible.builtin.command:
     argv:
       - /usr/bin/systemctl
       - show
-      - "{{ _runner_service_name }}"
+      - "{{ _runtime_unit_name }}"
       - --property=User
       - --property=WorkingDirectory
+      - --property=Environment
+      - --property=EnvironmentFiles
   become: true
   register: _runtime_runner_unit
   changed_when: false
+  no_log: true
 
 - name: Require the previously verified runner service
   ansible.builtin.assert:
     that:
-      - "'User=gha-runner' in _runtime_runner_unit.stdout_lines"
-      - "('WorkingDirectory=' ~ _runner_working_directory) in _runtime_runner_unit.stdout_lines"
+      - "('User=' ~ _runtime_service_user) in _runtime_runner_unit.stdout_lines"
+      - "(_runtime_runner_unit.stdout_lines | select('match', '^WorkingDirectory=/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$') | list | length) == 1"
+      - "not (_runtime_runner_unit.stdout_lines | select('match', '^WorkingDirectory=') | first | default('') | regex_search('(^|/)[.][.](/|$)'))"
     fail_msg: "The runner service identity or working directory has changed."
+  no_log: true
+
+- name: Record the selected runner working directory
+  ansible.builtin.set_fact:
+    _runtime_working_directory: >-
+      {{ _runtime_runner_unit.stdout_lines | select('match', '^WorkingDirectory=')
+         | first | regex_replace('^WorkingDirectory=', '') }}
+    _runtime_unit_environment: >-
+      {{ _runtime_runner_unit.stdout_lines | select('match', '^Environment=')
+         | first | default('') | regex_replace('^Environment=', '') }}
+    _runtime_unit_environment_files: >-
+      {{ _runtime_runner_unit.stdout_lines | select('match', '^EnvironmentFiles=')
+         | first | default('') | regex_replace('^EnvironmentFiles=', '') }}
+  no_log: true
 
 - name: Inspect the runner environment file as the runner
   ansible.builtin.stat:
-    path: "{{ _runner_working_directory }}/.env"
+    path: "{{ _runtime_working_directory }}/.env"
     follow: false
     get_checksum: false
     get_mime: false
     get_attributes: false
   become: true
-  become_user: gha-runner
+  become_user: "{{ _runtime_service_user }}"
   register: _runtime_runner_file
 
 - name: Require a regular runner environment file
   ansible.builtin.assert:
     that:
-      - _runtime_runner_file.stat.isreg | default(false)
-      - not (_runtime_runner_file.stat.islnk | default(false))
-      - (_runtime_runner_file.stat.nlink | default(0)) == 1
+      - >-
+        not (_runtime_runner_file.stat.exists | default(false)) or
+        ((_runtime_runner_file.stat.isreg | default(false)) and
+         not (_runtime_runner_file.stat.islnk | default(false)) and
+         (_runtime_runner_file.stat.nlink | default(0)) == 1)
     fail_msg: "The runner environment file is unsafe."
-
-- name: Inspect installed canonical tool directories
-  ansible.builtin.stat:
-    path: "{{ item }}"
-    follow: false
-    get_checksum: false
-    get_mime: false
-    get_attributes: false
-  loop:
-    - /usr/local/lib/android/sdk
-    - /usr/local/share/vcpkg
-    - /opt/actionarchivecache
-  become: true
-  register: _runtime_canonical_tools
 
 - name: Read system environment without logging secrets
   ansible.builtin.slurp:
@@ -60,22 +75,23 @@
 
 - name: Read existing runner environment without logging secrets
   ansible.builtin.slurp:
-    src: "{{ _runner_working_directory }}/.env"
+    src: "{{ _runtime_working_directory }}/.env"
   become: true
-  become_user: gha-runner
+  become_user: "{{ _runtime_service_user }}"
   register: _runtime_existing_environment
   no_log: true
+  when: _runtime_runner_file.stat.exists | default(false)
 
 - name: Select only managed runtime environment entries
   ansible.builtin.set_fact:
-    _runtime_managed_pattern: '^(ANDROID_SDK_ROOT|ANDROID_HOME|ANDROID_NDK|ANDROID_NDK_HOME|ANDROID_NDK_ROOT|ANDROID_NDK_LATEST_HOME|VCPKG_ROOT|VCPKG_INSTALLATION_ROOT|ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE)='
+    _runtime_managed_pattern: '^(AGENT_TOOLSDIRECTORY|RUNNER_TOOL_CACHE|ANDROID_SDK_ROOT|ANDROID_HOME|ANDROID_NDK|ANDROID_NDK_HOME|ANDROID_NDK_ROOT|ANDROID_NDK_LATEST_HOME|VCPKG_ROOT|VCPKG_INSTALLATION_ROOT|ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE)='
     _runtime_settings: {}
   no_log: true
 
 - name: Select managed entries from system and runner environments
   ansible.builtin.set_fact:
     _runtime_system_lines: "{{ (_runtime_system_environment.content | b64decode).splitlines() | select('match', _runtime_managed_pattern) | list }}"
-    _runtime_existing_lines: "{{ (_runtime_existing_environment.content | b64decode).splitlines() | select('match', _runtime_managed_pattern) | list }}"
+    _runtime_existing_lines: "{{ (_runtime_existing_environment.content | default('') | b64decode).splitlines() | select('match', _runtime_managed_pattern) | list }}"
   no_log: true
 
 - name: Record managed system environment entries
@@ -95,6 +111,20 @@
     fail_msg: "Managed environment entries must be unique."
   no_log: true
 
+- name: Select installed runtime tool groups from the system environment
+  ansible.builtin.set_fact:
+    _runtime_android_configured: "{{ (_runtime_settings.keys() | select('match', '^ANDROID_') | list | length) > 0 }}"
+    _runtime_vcpkg_configured: "{{ (_runtime_settings.keys() | select('match', '^VCPKG_') | list | length) > 0 }}"
+    _runtime_actions_configured: "{{ 'ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE' in _runtime_settings }}"
+  no_log: true
+
+- name: Require the protected runner toolcache setting
+  ansible.builtin.assert:
+    that:
+      - (_runtime_settings.AGENT_TOOLSDIRECTORY | default('/opt/runner-toolcache')) == '/opt/runner-toolcache'
+      - (_runtime_settings.RUNNER_TOOL_CACHE | default('/opt/runner-toolcache')) == '/opt/runner-toolcache'
+  no_log: true
+
 - name: Validate Android runtime settings
   ansible.builtin.assert:
     that:
@@ -104,38 +134,30 @@
       - _runtime_settings.ANDROID_NDK_HOME | default('') == _runtime_settings.ANDROID_NDK
       - _runtime_settings.ANDROID_NDK_ROOT | default('') == _runtime_settings.ANDROID_NDK
       - _runtime_settings.ANDROID_NDK_LATEST_HOME | default('') is match('^' ~ _runtime_settings.ANDROID_SDK_ROOT ~ '/ndk/[0-9]+([.][0-9]+)*$')
-  when: _runtime_canonical_tools.results[0].stat.isdir | default(false)
+  when: _runtime_android_configured | bool
   no_log: true
 
 - name: Validate vcpkg and action cache runtime settings
   ansible.builtin.assert:
     that:
       - >-
-        not (_runtime_canonical_tools.results[1].stat.isdir | default(false)) or
+        not (_runtime_vcpkg_configured | bool) or
         ((_runtime_settings.VCPKG_ROOT | default('')) == '/opt/runner-vcpkg-current' and
          (_runtime_settings.VCPKG_INSTALLATION_ROOT | default('')) == '/opt/runner-vcpkg-current')
       - >-
-        not (_runtime_canonical_tools.results[2].stat.isdir | default(false)) or
-        (_runtime_settings.ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE | default('')) == '/opt/runner-actionarchivecache'
-      - >-
-        (_runtime_canonical_tools.results[0].stat.isdir | default(false)) or
-        not (_runtime_settings.keys() | select('match', '^ANDROID_') | list | length)
-      - >-
-        (_runtime_canonical_tools.results[1].stat.isdir | default(false)) or
-        not (_runtime_settings.keys() | select('match', '^VCPKG_') | list | length)
-      - >-
-        (_runtime_canonical_tools.results[2].stat.isdir | default(false)) or
-        'ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE' not in _runtime_settings
+        not (_runtime_actions_configured | bool) or
+        (_runtime_settings.ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE | default('')) is match('^/opt/runner-actionarchivecache/[0-9a-f]{64}$')
   no_log: true
 
 - name: Validate previously managed runner environment values
   ansible.builtin.assert:
     that:
       - >-
+        item is match('^(AGENT_TOOLSDIRECTORY|RUNNER_TOOL_CACHE)="?(/opt/hostedtoolcache|/opt/runner-toolcache)"?$') or
         item is match('^(ANDROID_SDK_ROOT|ANDROID_HOME)=("/usr/local/lib/android/sdk"|/usr/local/lib/android/sdk|"/opt/runner-android-sdk/[0-9a-f]{64}"|/opt/runner-android-sdk/[0-9a-f]{64})$') or
         item is match('^(ANDROID_NDK|ANDROID_NDK_HOME|ANDROID_NDK_ROOT|ANDROID_NDK_LATEST_HOME)=("?/usr/local/lib/android/sdk|"?/opt/runner-android-sdk/[0-9a-f]{64})/ndk/[0-9]+([.][0-9]+)*"?$') or
         item is match('^(VCPKG_ROOT|VCPKG_INSTALLATION_ROOT)=("?/usr/local/share/vcpkg"?|"?/opt/runner-vcpkg-current"?)$') or
-        item is match('^ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=("?/opt/actionarchivecache"?|"?/opt/runner-actionarchivecache"?)$')
+        item is match('^ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=("?/opt/actionarchivecache"?|"?/opt/runner-actionarchivecache/[0-9a-f]{64}"?)$')
   loop: "{{ _runtime_existing_lines }}"
   no_log: true
 
@@ -148,7 +170,7 @@
     get_attributes: false
   become: true
   register: _runtime_vcpkg_pointer
-  when: _runtime_canonical_tools.results[1].stat.isdir | default(false)
+  when: _runtime_vcpkg_configured | bool
 
 - name: Require a protected vcpkg runtime pointer
   ansible.builtin.assert:
@@ -156,7 +178,7 @@
       - _runtime_vcpkg_pointer.stat.islnk | default(false)
       - (_runtime_vcpkg_pointer.stat.uid | default(-1)) == 0
       - (_runtime_vcpkg_pointer.stat.lnk_source | default('')) is match('^/opt/runner-vcpkg/[0-9a-f]{64}$')
-  when: _runtime_canonical_tools.results[1].stat.isdir | default(false)
+  when: _runtime_vcpkg_configured | bool
   no_log: true
 
 - name: Inspect Android runtime directories as the runner
@@ -171,9 +193,9 @@
     - "{{ _runtime_settings.ANDROID_NDK }}"
     - "{{ _runtime_settings.ANDROID_NDK_LATEST_HOME }}"
   become: true
-  become_user: gha-runner
+  become_user: "{{ _runtime_service_user }}"
   register: _runtime_android_paths
-  when: _runtime_canonical_tools.results[0].stat.isdir | default(false)
+  when: _runtime_android_configured | bool
   no_log: true
 
 - name: Require Android runtime directories
@@ -182,17 +204,237 @@
       - item.stat.isdir | default(false)
       - not (item.stat.islnk | default(false))
   loop: "{{ _runtime_android_paths.results | default([]) }}"
-  when: _runtime_canonical_tools.results[0].stat.isdir | default(false)
+  when: _runtime_android_configured | bool
   no_log: true
+
+- name: Inspect the action cache snapshot as the runner
+  ansible.builtin.stat:
+    path: "{{ _runtime_settings.ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  become: true
+  become_user: "{{ _runtime_service_user }}"
+  register: _runtime_action_snapshot
+  when: _runtime_actions_configured | bool
+  no_log: true
+
+- name: Require the action cache snapshot
+  ansible.builtin.assert:
+    that:
+      - _runtime_action_snapshot.stat.isdir | default(false)
+      - not (_runtime_action_snapshot.stat.islnk | default(false))
+  when: _runtime_actions_configured | bool
+  no_log: true
+
+- name: Inspect the vcpkg runtime executable as the runner
+  ansible.builtin.stat:
+    path: /opt/runner-vcpkg-current/vcpkg
+    follow: true
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  become: true
+  become_user: "{{ _runtime_service_user }}"
+  register: _runtime_vcpkg_executable
+  when: _runtime_vcpkg_configured | bool
+
+- name: Require the vcpkg runtime executable
+  ansible.builtin.assert:
+    that:
+      - _runtime_vcpkg_executable.stat.isreg | default(false)
+      - _runtime_vcpkg_executable.stat.executable | default(false)
+  when: _runtime_vcpkg_configured | bool
 
 - name: Set managed runtime settings in the runner environment
   ansible.builtin.lineinfile:
-    path: "{{ _runner_working_directory }}/.env"
+    path: "{{ _runtime_working_directory }}/.env"
     regexp: "^{{ item.key }}="
     line: "{{ item.key }}={{ item.value }}"
+    create: true
     mode: '0600'
   loop: "{{ _runtime_settings | dict2items }}"
   become: true
-  become_user: gha-runner
+  become_user: "{{ _runtime_service_user }}"
+  no_log: true
+  notify: Restart GitHub Actions runner after toolcache changes
+
+- name: Select the runner and system PATH values without logging them
+  ansible.builtin.set_fact:
+    _runtime_runner_paths: >-
+      {{ (_runtime_existing_environment.content | default('') | b64decode).splitlines()
+         | select('match', '^PATH=') | list }}
+    _runtime_system_paths: >-
+      {{ (_runtime_system_environment.content | b64decode).splitlines()
+         | select('match', '^PATH=') | list }}
+    _runtime_unit_paths: >-
+      {{ _runtime_unit_environment | regex_findall('(?:^| )[\"]?PATH=([^\" ]+)[\"]?(?= |$)') }}
+  no_log: true
+
+- name: Inspect the runner service PATH file as the runner
+  ansible.builtin.stat:
+    path: "{{ _runtime_working_directory }}/.path"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  become: true
+  become_user: "{{ _runtime_service_user }}"
+  register: _runtime_service_path_file
+
+- name: Require a regular runner service PATH file when present
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (_runtime_service_path_file.stat.exists | default(false)) or
+        ((_runtime_service_path_file.stat.isreg | default(false)) and
+         not (_runtime_service_path_file.stat.islnk | default(false)) and
+         (_runtime_service_path_file.stat.nlink | default(0)) == 1)
+    fail_msg: "The runner service PATH file is unsafe."
+
+- name: Read the runner service PATH file without logging it
+  ansible.builtin.slurp:
+    src: "{{ _runtime_working_directory }}/.path"
+  become: true
+  become_user: "{{ _runtime_service_user }}"
+  register: _runtime_service_path
+  no_log: true
+  when: _runtime_service_path_file.stat.exists | default(false)
+
+- name: Require unique runner and system PATH values
+  ansible.builtin.assert:
+    that:
+      - _runtime_runner_paths | length <= 1
+      - _runtime_system_paths | length <= 1
+      - _runtime_unit_paths | length <= 1
+      - >-
+        (_runtime_runner_paths | length > 0) or (_runtime_service_path_file.stat.exists | default(false)) or
+        ((_runtime_unit_environment_files | length == 0) and
+         (not (_runtime_unit_environment is search('(^| )[\"]?PATH=') ) or _runtime_unit_paths | length == 1))
+      - >-
+        (_runtime_service_path.content | default('') | b64decode).splitlines() | length <= 1
+    fail_msg: "Duplicate PATH entries require manual resolution."
+  no_log: true
+
+- name: Preserve the existing runner PATH or inherit the system PATH
+  ansible.builtin.set_fact:
+    _runtime_original_path: >-
+      {{ (_runtime_runner_paths[0].split('=', 1)[1] if _runtime_runner_paths | length else
+          (_runtime_service_path.content | b64decode | trim if
+           (_runtime_service_path_file.stat.exists | default(false) and
+            (_runtime_service_path.content | b64decode | trim | length > 0)) else
+          (_runtime_unit_paths[0] if _runtime_unit_paths | length else
+          (_runtime_system_paths[0].split('=', 1)[1] | trim('"') if _runtime_system_paths | length else
+           '/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin')))) }}
+  no_log: true
+
+- name: Record the updated runner PATH
+  ansible.builtin.set_fact:
+    _runtime_effective_path: >-
+      {{ (['/opt/runner-provisioning/bin'] +
+      ((_runtime_original_path.split(':') | reject('equalto', '/opt/runner-provisioning/bin') | list)
+       if _runtime_original_path else [])) | join(':') }}
+  no_log: true
+
+- name: Prepend the protected provisioning tools to the runner PATH
+  ansible.builtin.lineinfile:
+    path: "{{ _runtime_working_directory }}/.env"
+    regexp: '^PATH='
+    line: "PATH={{ _runtime_effective_path }}"
+    mode: '0600'
+    create: true
+  become: true
+  become_user: "{{ _runtime_service_user }}"
+  no_log: true
+  notify: Restart GitHub Actions runner after toolcache changes
+
+- name: Keep the runner service PATH file consistent
+  ansible.builtin.copy:
+    dest: "{{ _runtime_working_directory }}/.path"
+    content: "{{ _runtime_effective_path }}\n"
+  become: true
+  become_user: "{{ _runtime_service_user }}"
+  no_log: true
+  notify: Restart GitHub Actions runner after toolcache changes
+
+- name: Select existing PowerShell module paths for live runners
+  ansible.builtin.set_fact:
+    _runtime_runner_module_paths: >-
+      {{ (_runtime_existing_environment.content | default('') | b64decode).splitlines()
+         | select('match', '^PSModulePath=') | list }}
+    _runtime_system_module_paths: >-
+      {{ (_runtime_system_environment.content | b64decode).splitlines()
+         | select('match', '^PSModulePath=') | list }}
+    _runtime_unit_module_paths: >-
+      {{ _runtime_unit_environment
+         | regex_findall('(?:^| )(?:"PSModulePath=([^"]+)"|PSModulePath=([^" ]+))(?= |$)')
+         | map('join', '') | list }}
+  when: live_host_provisioning | default(false) | bool
+  no_log: true
+
+- name: Require unambiguous live PowerShell module paths
+  ansible.builtin.assert:
+    that:
+      - _runtime_runner_module_paths | length <= 1
+      - _runtime_unit_module_paths | length <= 1
+      - >-
+        (_runtime_unit_environment | regex_findall('(?:^| )"?PSModulePath=') | length)
+        == (_runtime_unit_module_paths | length)
+      - >-
+        (_runtime_runner_module_paths | select('match', _runtime_runner_module_path_line_pattern) | list | length)
+        == (_runtime_runner_module_paths | length)
+      - >-
+        (_runtime_system_module_paths | select('match', _runtime_module_path_line_pattern) | list | length)
+        == (_runtime_system_module_paths | length)
+      - >-
+        (_runtime_unit_module_paths | select('match', _runtime_module_path_value_pattern) | list | length)
+        == (_runtime_unit_module_paths | length)
+      - >-
+        (_runtime_runner_module_paths | length > 0) or
+        ((_runtime_unit_environment_files | length == 0) and
+         (not (_runtime_unit_environment is search('(^| )[\"]?PSModulePath=') ) or
+          _runtime_unit_module_paths | length == 1))
+    fail_msg: "The runner's effective PowerShell module path requires manual resolution."
+  vars:
+    _runtime_module_path_value_pattern: '^/[A-Za-z0-9_./+@% ,=-]+(?::/[A-Za-z0-9_./+@% ,=-]+)*$'
+    _runtime_module_path_line_pattern: '^PSModulePath=(?:"/[A-Za-z0-9_./+@% ,=-]+(?::/[A-Za-z0-9_./+@% ,=-]+)*"|/[A-Za-z0-9_./+@%=-]+(?::/[A-Za-z0-9_./+@%=-]+)*)$'
+    _runtime_runner_module_path_line_pattern: '^PSModulePath=(?:"/[A-Za-z0-9_./+@% ,=-]+(?::/[A-Za-z0-9_./+@% ,=-]+)*"|/[A-Za-z0-9_./+@% ,=-]+(?::/[A-Za-z0-9_./+@% ,=-]+)*)$'
+  when: live_host_provisioning | default(false) | bool
+  no_log: true
+
+- name: Preserve the existing live PowerShell module path
+  ansible.builtin.set_fact:
+    # PAM applies the last /etc/environment assignment when the key is repeated.
+    _runtime_original_module_path: >-
+      {{ (_runtime_runner_module_paths[0].split('=', 1)[1] | trim('"') if _runtime_runner_module_paths | length else
+          (_runtime_unit_module_paths[0] if _runtime_unit_module_paths | length else
+           (_runtime_system_module_paths[-1].split('=', 1)[1] | trim('"') if _runtime_system_module_paths | length else ''))) }}
+    _runtime_protected_module_paths:
+      - /opt/runner-provisioning/powershell-az-modules
+      - /opt/runner-provisioning/powershell-modules
+      - /opt/microsoft/powershell/7/Modules
+  when: live_host_provisioning | default(false) | bool
+  no_log: true
+
+- name: Record the protected live PowerShell module path
+  ansible.builtin.set_fact:
+    _runtime_effective_module_path: >-
+      {{ (_runtime_protected_module_paths +
+          ((_runtime_original_module_path.split(':') | reject('in', _runtime_protected_module_paths) | list)
+           if _runtime_original_module_path else [])) | join(':') }}
+  when: live_host_provisioning | default(false) | bool
+  no_log: true
+
+- name: Set the live runner's PowerShell module path
+  ansible.builtin.lineinfile:
+    path: "{{ _runtime_working_directory }}/.env"
+    regexp: '^PSModulePath='
+    line: "PSModulePath={{ _runtime_effective_module_path }}"
+    create: true
+    mode: '0600'
+  become: true
+  become_user: "{{ _runtime_service_user }}"
+  when: live_host_provisioning | default(false) | bool
   no_log: true
   notify: Restart GitHub Actions runner after toolcache changes

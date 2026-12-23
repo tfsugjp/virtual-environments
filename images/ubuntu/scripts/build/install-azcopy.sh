@@ -12,15 +12,13 @@ fi
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 unset TAR_OPTIONS GZIP
-source "$HELPER_SCRIPTS/check-opt-permissions.sh"
-for directory in / /opt /usr /usr/local /usr/local/bin; do
-  validate_opt_directory "$directory"
-done
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
 source "$HELPER_SCRIPTS/install.sh"
 source "$HELPER_SCRIPTS/os.sh"
 
-azcopy=/usr/local/bin/azcopy
-azcopy_alias=/usr/local/bin/azcopy10
+azcopy="$PROVISIONING_BIN/azcopy"
+azcopy_alias="$PROVISIONING_BIN/azcopy10"
 if [[ -L "$azcopy" || -e "$azcopy" ]]; then
   if [[ -L "$azcopy" || ! -f "$azcopy" ]]; then
     echo "Refusing conflicting AzCopy destination: $azcopy" >&2
@@ -65,11 +63,11 @@ if [[ -L "$installer_stage/payload/azcopy" || ! -f "$installer_stage/payload/azc
   echo "AzCopy archive does not contain a regular executable." >&2
   exit 1
 fi
-install -m 0755 -T -- "$installer_stage/payload/azcopy" "$azcopy"
+publish_provisioning_binary "$installer_stage/payload/azcopy" azcopy
 
 # Create azcopy 10 alias for backward compatibility
 if [[ ! -L "$azcopy_alias" ]]; then
   ln -sT -- "$azcopy" "$azcopy_alias"
 fi
 
-PATH="$PATH:/usr/local/bin" bash "$HELPER_SCRIPTS/invoke-tests.sh" Tools azcopy
+PATH="$PROVISIONING_BIN:/usr/sbin:/usr/bin:/sbin:/bin" /usr/bin/bash "$HELPER_SCRIPTS/invoke-tests.sh" Tools azcopy

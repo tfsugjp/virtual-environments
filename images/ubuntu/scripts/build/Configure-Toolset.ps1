@@ -5,22 +5,50 @@
 ################################################################################
 
 $ErrorActionPreference = "Stop"
+$PSModuleAutoLoadingPreference = 'None'
+. "$PSScriptRoot/Initialize-ProvisioningEnvironment.ps1"
 
 # Provisioning must never use the runner-writable cache, even if inherited.
 $env:AGENT_TOOLSDIRECTORY = "/opt/hostedtoolcache"
 $env:RUNNER_TOOL_CACHE = $env:AGENT_TOOLSDIRECTORY
-$env:PATH = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin"
-$env:HOME = "/root"
-$env:PSModulePath = "/usr/local/share/powershell/Modules:/usr/share/powershell/Modules:$PSHOME/Modules"
+
+function Assert-ProtectedModuleTree {
+    param([Parameter(Mandatory)] [string]$Path)
+
+    if ([string]::IsNullOrWhiteSpace($env:HELPER_SCRIPTS)) {
+        throw "HELPER_SCRIPTS must identify the build helper directory."
+    }
+    & /usr/bin/python3 -I "$env:HELPER_SCRIPTS/check-build-toolcache.py" $Path
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unsafe PowerShell module path: $Path"
+    }
+}
+
+function Initialize-ProtectedModulePath {
+    # Validate each tree before allowing PowerShell to auto-load from it.
+    if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+        Initialize-PrivatePowerShellModulePath
+        return
+    }
+    Assert-ProtectedModuleTree -Path "$PSHOME/Modules"
+    Assert-ProtectedModuleTree -Path '/usr/local/share/powershell/Modules'
+    $env:PSModulePath = "/usr/local/share/powershell/Modules:$PSHOME/Modules"
+}
+
+if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+    . "$PSScriptRoot/Private-PowerShellModules.ps1"
+}
 
 if ([string]::IsNullOrWhiteSpace($env:HELPER_SCRIPTS)) {
     throw "HELPER_SCRIPTS must identify the build helper directory."
 }
-& /usr/bin/python3 -I (Join-Path $env:HELPER_SCRIPTS "check-build-toolcache.py") $env:AGENT_TOOLSDIRECTORY
+& /usr/bin/python3 -I "$env:HELPER_SCRIPTS/check-build-toolcache.py" $env:AGENT_TOOLSDIRECTORY
 if ($LASTEXITCODE -ne 0) {
     throw "The protected build toolcache failed validation."
 }
 
+Initialize-ProtectedModulePath
+$PSModuleAutoLoadingPreference = 'All'
 Import-Module "$env:HELPER_SCRIPTS/../tests/Helpers.psm1"
 
 function Get-TCToolVersionPath {
@@ -64,6 +92,23 @@ function Add-GlobalEnvironmentVariable {
     Tee-Object -InputObject $envVar -FilePath $FilePath -Append
 }
 
+function Publish-LiveGoTools {
+    param([Parameter(Mandatory)] [string] $ToolPath)
+
+    if ($ToolPath -notmatch '^/opt/hostedtoolcache/go/[0-9]+\.[0-9]+\.[0-9]+/(x64|arm64)$') {
+        throw "Unexpected Go toolcache path: $ToolPath"
+    }
+    Assert-ProtectedModuleTree -Path $ToolPath
+    foreach ($name in @('go', 'gofmt')) {
+        $target = "$ToolPath/bin/$name"
+        & /bin/bash -c 'source "$1/build-toolcache.sh"; link_provisioning_tool "$2" "$3"' bash $env:HELPER_SCRIPTS $target $name
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to publish protected Go command: $name"
+        }
+    }
+    $env:PATH = "/opt/runner-provisioning/bin:$env:PATH"
+}
+
 if ( Test-IsArm64 ) {
     $envVarTemplate = "GOROOT_{0}_{1}_AARCH64"
 } else {
@@ -83,6 +128,15 @@ $tools = (Get-ToolsetContent).toolcache | Where-Object { $toolEnvConfigs.Keys -c
 
 foreach ($tool in $tools) {
     $toolEnvConfig = $toolEnvConfigs[$tool.name]
+
+    if ($env:LIVE_HOST_PROVISIONING -eq 'true') {
+        if ($tool.name -ne 'go' -or [string]::IsNullOrEmpty($tool.default)) {
+            throw "Unexpected live tool configuration: $($tool.name)"
+        }
+        $toolDefaultPath = Get-TCToolVersionPath -ToolName $tool.name -ToolVersion $tool.default -ToolArchitecture $tool.arch
+        Publish-LiveGoTools -ToolPath $toolDefaultPath
+        continue
+    }
 
     if (-not ([string]::IsNullOrEmpty($toolEnvConfig.variableTemplate))) {
         foreach ($toolVersion in $tool.versions) {

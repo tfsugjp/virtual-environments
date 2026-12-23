@@ -2,7 +2,8 @@
 # container_tools role - Phase 5: Docker installation
 
 - name: Install Docker
-  ansible.builtin.shell: "{{ installer_script_folder }}/install-docker.sh"
+  ansible.builtin.command:
+    cmd: "{{ installer_script_folder }}/install-docker.sh {{ '--live-host' if (live_host_provisioning | default(false) | bool) else '' }}"
   environment:
     HELPER_SCRIPTS: "{{ helper_script_folder }}"
     INSTALLER_SCRIPT_FOLDER: "{{ installer_script_folder }}"
@@ -46,6 +47,7 @@
   become: true
   when:
     - not ansible_check_mode
+    - not (live_host_provisioning | default(false) | bool)
     - docker_service_name | length > 0
 
 - name: Fail if Docker service is missing after installation
@@ -74,14 +76,14 @@
     get_attributes: false
   register: _docker_socket
   become: true
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not (live_host_provisioning | default(false) | bool)
 
 - name: Require a Docker socket before changing its permissions
   ansible.builtin.assert:
     that:
       - _docker_socket.stat.issock | default(false)
     fail_msg: The Docker daemon did not create the expected Unix socket.
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not (live_host_provisioning | default(false) | bool)
 
 - name: Ensure the Docker socket is accessible to the Docker group
   ansible.builtin.file:
@@ -90,7 +92,7 @@
     group: docker
     mode: '0660'
   become: true
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not (live_host_provisioning | default(false) | bool)
 
 - name: Look up the GitHub Actions runner account
   ansible.builtin.getent:
@@ -116,7 +118,17 @@
     fail_msg: "Multiple or invalid runner services. Set container_tools_runner_service_name to one exact installed unit."
   when:
     - not ansible_check_mode
+    - not (live_host_provisioning | default(false) | bool)
     - (container_tools_configure_runner_toolcache | bool) or (container_tools_restart_services | bool)
+
+- name: Require the selected live runner service to exist
+  ansible.builtin.assert:
+    that:
+      - container_tools_runner_service_name | length == 0 or container_tools_runner_service_name in _runner_service_candidates
+    fail_msg: The selected runner service was not found.
+  when:
+    - not ansible_check_mode
+    - live_host_provisioning | default(false) | bool
 
 - name: Select the runner service
   ansible.builtin.set_fact:
@@ -130,6 +142,7 @@
     _docker_runner_restart_allowed: >-
       {{
         (container_tools_restart_services | bool)
+        and not (live_host_provisioning | default(false) | bool)
         and (_runner_service_name is match('^actions[.]runner[.][A-Za-z0-9_.:@-]+[.]service$'))
         and not (_runner_service_name is search('@[.]service$'))
         and (_runner_service_name in (ansible_facts.services | default({})))
@@ -140,8 +153,21 @@
   ansible.builtin.include_tasks: runner_toolcache.yml
   when:
     - not ansible_check_mode
+    - not (live_host_provisioning | default(false) | bool)
     - container_tools_configure_runner_toolcache | bool
     - _runner_service_name | length > 0
+
+- name: Configure each selected live runner's runtime toolcache
+  ansible.builtin.include_tasks: runner_toolcache.yml
+  vars:
+    _runner_service_name: "{{ item }}"
+  loop: >-
+    {{ [container_tools_runner_service_name] if (container_tools_runner_service_name | length > 0)
+       else _runner_service_candidates | default([]) }}
+  when:
+    - not ansible_check_mode
+    - live_host_provisioning | default(false) | bool
+    - container_tools_configure_runner_toolcache | bool
 
 - name: Warn when no GitHub Actions runner service is installed
   ansible.builtin.debug:
@@ -220,7 +246,11 @@
   ansible.builtin.command: docker info
   become: true
   changed_when: false
-  when: not ansible_check_mode
+  when:
+    - not ansible_check_mode
+    - >-
+      not (live_host_provisioning | default(false) | bool) or
+      (ansible_facts.services.get('docker.service', {}).state | default('') == 'running')
 
 - name: Display Docker version
   ansible.builtin.debug:

@@ -6,7 +6,98 @@
 
 # Invoke the trusted helper directly when privileged PATH excludes local bin.
 invoke_tests() {
-    /usr/bin/bash "$HELPER_SCRIPTS/invoke-tests.sh" "$@"
+    if [[ ${live_host:-false} == true ]]; then
+        LIVE_HOST_PROVISIONING=true /usr/bin/bash "$HELPER_SCRIPTS/invoke-tests.sh" "$@"
+    else
+        /usr/bin/bash "$HELPER_SCRIPTS/invoke-tests.sh" "$@"
+    fi
+}
+
+# A live installation must never change the state of an existing package.
+# Call through apt-get so temporary, signature-checked source wrappers apply.
+install_live_apt_packages() (
+    local -a apt_options=()
+    local -a security_options=(
+        -o Acquire::AllowInsecureRepositories=false
+        -o Acquire::AllowWeakRepositories=false
+        -o Acquire::AllowDowngradeToInsecureRepositories=false
+        -o APT::Get::AllowUnauthenticated=false
+    )
+    local option package plan line source_file
+
+    if [[ ${1-} == -o ]]; then
+        while [[ ${1-} == -o && $# -ge 2 ]]; do
+            option=$2
+            case "$option" in
+                APT::Install-Recommends=false|Dir::Etc::sourceparts=/etc/apt/sources.list.d) ;;
+                Dir::Etc::sourcelist=*)
+                    source_file=${option#*=}
+                    if [[ ! $source_file =~ ^/var/tmp/runner-pgdg\.[A-Za-z0-9]{8}/pgdg\.list$ &&
+                          ! $source_file =~ ^/var/tmp/runner-cran\.[A-Za-z0-9]{8}/cran\.list$ &&
+                          ! $source_file =~ ^/var/tmp/runner-sqlpackage\.[A-Za-z0-9]{8}/focal\.list$ ]]; then
+                        echo "Unsupported live APT source: $source_file" >&2
+                        return 2
+                    fi
+                    [[ -f $source_file && ! -L $source_file ]] && validate_download_path "$source_file" file || {
+                        echo "Unsafe live APT source: $source_file" >&2
+                        return 1
+                    }
+                    ;;
+                *) echo "Unsupported live APT option: $option" >&2; return 2 ;;
+            esac
+            apt_options+=(-o "$option")
+            shift 2
+        done
+        [[ ${1-} == -- ]] || { echo "Expected -- before packages" >&2; return 2; }
+        shift
+    elif [[ ${1-} == -- ]]; then
+        shift
+    fi
+    (( $# > 0 )) || { echo "No live APT packages specified" >&2; return 2; }
+    for package in "$@"; do
+        if [[ $package == /*.deb ]]; then
+            [[ -f $package && ! -L $package ]] && validate_download_path "$package" file || {
+                echo "Unsafe local APT package: $package" >&2
+                return 1
+            }
+        elif [[ ! $package =~ ^[a-z0-9][a-z0-9.+-]*(:[a-z0-9][a-z0-9-]*)?(=[0-9][A-Za-z0-9.+:~_-]*)?$ ]]; then
+            echo "Invalid live APT package: $package" >&2
+            return 2
+        fi
+    done
+
+    export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
+    plan=$(apt-get -s --no-upgrade --no-remove "${apt_options[@]}" "${security_options[@]}" install -- "$@") || {
+        echo "Live APT simulation failed" >&2
+        return 1
+    }
+    while IFS= read -r line; do
+        if [[ $line =~ ^(Remv|Purg)[[:space:]] ]] ||
+           [[ $line =~ ^Inst[[:space:]]+[^[:space:]]+[[:space:]]+\[ ]]; then
+            echo "Refusing to change an existing package: $line" >&2
+            return 1
+        fi
+    done <<< "$plan"
+    apt-get -y --no-upgrade --no-remove "${apt_options[@]}" "${security_options[@]}" install -- "$@"
+)
+
+update_live_apt_cache() (
+    export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
+    apt-get "$@" -o Acquire::AllowInsecureRepositories=false \
+        -o Acquire::AllowWeakRepositories=false \
+        -o Acquire::AllowDowngradeToInsecureRepositories=false \
+        -o APT::Get::AllowUnauthenticated=false update
+)
+
+# Server post-install scripts can start or enable services. Require the
+# server package to be fully installed before any live package installation.
+require_live_apt_package_installed() {
+    local package=$1 status
+    status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null) || status=
+    if [[ $status != 'install ok installed' ]]; then
+        echo "Live deployment requires an already installed server package: $package" >&2
+        return 1
+    fi
 }
 
 validate_download_path() {

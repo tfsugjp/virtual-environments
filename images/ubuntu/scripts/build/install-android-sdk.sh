@@ -14,7 +14,7 @@ if [[ "$EUID" -ne 0 ]]; then
     echo "Android SDK installation requires root." >&2
     exit 1
 fi
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+prepare_build_toolcache "$HELPER_SCRIPTS"
 umask 022
 
 # The build SDK is never writable by runners. Validate existing installations
@@ -72,7 +72,7 @@ else
     mkdir -m 0755 -- "$sdk_work_root"
 fi
 reload_etc_environment
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+export PATH="$PROVISIONING_BIN:/usr/sbin:/usr/bin:/sbin:/bin"
 export ANDROID_SDK_ROOT="$sdk_work_root" ANDROID_HOME="$sdk_work_root"
 unset ANDROID_NDK ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK_LATEST_HOME
 

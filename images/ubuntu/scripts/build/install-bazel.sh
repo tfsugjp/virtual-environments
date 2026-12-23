@@ -5,17 +5,22 @@
 ################################################################################
 
 # Source the helpers for use with the script
-source $HELPER_SCRIPTS/install.sh
-source $HELPER_SCRIPTS/etc-environment.sh
+source "$HELPER_SCRIPTS/install.sh"
+source "$HELPER_SCRIPTS/etc-environment.sh"
+source "$HELPER_SCRIPTS/build-toolcache.sh"
+prepare_build_toolcache "$HELPER_SCRIPTS"
+validate_local_node_tools "$HELPER_SCRIPTS"
+export PATH="$PROVISIONING_BIN:$PATH"
 
 # Install bazelisk
-npm install -g @bazel/bazelisk
+"$PROVISIONING_BIN/node" "$PROVISIONING_BIN/npm" install -g --prefix "$PROVISIONING_PREFIX" @bazel/bazelisk
+validate_local_node_tools "$HELPER_SCRIPTS"
 
-# Run bazelisk once in order to install /usr/local/bin/bazel binary
-bazel version
+# Run bazelisk once to install the Bazel binary.
+"$PROVISIONING_BIN/bazel" version
 
 # Get the installed Bazel version from bazelisk
-BAZEL_VERSION=$(bazel --version | grep "Build label:" | awk '{print $3}')
+BAZEL_VERSION=$("$PROVISIONING_BIN/bazel" --version | awk '{print $2}')
 
 # Set USE_BAZEL_FALLBACK_VERSION so that users without .bazelversion
 # get the preinstalled version instead of downloading latest

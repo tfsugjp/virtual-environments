@@ -81,6 +81,13 @@ append_etc_environment_path() {
 #       ie MANPATH, INFOPATH, LD_*, etc. In the current implementation the values from /etc/environment
 #       replace the values of the current environment
 reload_etc_environment() {
+    # Privileged installers must not evaluate arbitrary environment values or
+    # search user-installed executables. The caller can add the verified
+    # provisioning prefix after preparing it.
+    if [[ "$EUID" -eq 0 ]]; then
+        export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+        return
+    fi
     # add `export ` to every variable of /etc/environment except PATH and eval the result shell script
     eval $(grep -v '^PATH=' /etc/environment | sed -e 's%^%export %')
     # handle PATH specially
