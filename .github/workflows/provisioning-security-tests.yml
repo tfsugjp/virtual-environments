@@ -36,7 +36,8 @@ jobs:
           $null = Get-Command pwsh, git, openssl, packer -ErrorAction Stop
 
       - name: Install test dependency
-        run: python -m pip install --disable-pip-version-check --only-binary=:all: PyYAML==6.0.2
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: PyYAML==6.0.2
 
       - name: Run security regression tests
         run: python -m unittest discover -s ansible/tests -p 'test_*security.py'
