@@ -1,92 +1,290 @@
 ---
-# =============================================================================
-# Azure Pipelines Agent – Role Entry Point
-# =============================================================================
-# Downloads the latest (or pinned) Azure Pipelines Agent from GitHub Releases,
-# deploys one or more agent instances, configures them with Service Principal
-# authentication, and runs each as a systemd service.
-#
-# Required to install or update an agent (typically set via inventory or Vault):
-#   azp_url, azp_client_id, azp_tenant_id, azp_client_secret
-#
-# See defaults/main.yml for the full variable reference.
-# =============================================================================
-
-- name: Validate required Azure Pipelines Agent variables
+- name: Validate Azure Pipelines agent inputs
   ansible.builtin.assert:
     that:
       - azp_agent_instances is defined
-    fail_msg: >-
-      Missing required variables for azure_pipelines_agent role.
-      Please set azp_agent_instances (list with at least one element).
+      - azp_agent_base_dir is match('^/opt/[A-Za-z0-9_./-]+$')
+      - azp_agent_base_dir is not search('(^|/)\\.{1,2}(/|$)|//|/$')
+      - azp_agent_user is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - azp_agent_user not in ['root', 'azp-unpack']
+      - azp_agent_work_dir is match('^[A-Za-z0-9_][A-Za-z0-9_./-]*$')
+      - azp_agent_work_dir is not search('(^|/)\\.{1,2}(/|$)|//')
+      - azp_auth_type | lower == 'sp'
+      - azp_agent_version == 'latest' or azp_agent_version is match('^[0-9]+(\\.[0-9]+){2}(-[A-Za-z0-9.-]+)?$')
+      - ansible_facts.architecture in _azp_arch_map
+      - azp_agent_archive_checksums is mapping
+    fail_msg: "Use a non-root service user, safe paths, supported architecture and an explicit checksum map."
     quiet: true
 
-- name: Normalize agent instances input to list
+- name: Normalize agent instances
   ansible.builtin.set_fact:
     _azp_agent_instances: >-
-      {{
-        azp_agent_instances
-        if (azp_agent_instances is sequence and azp_agent_instances is not string)
-        else (azp_agent_instances | from_yaml)
-      }}
+      {{ azp_agent_instances if (azp_agent_instances is sequence and azp_agent_instances is not string)
+         else (azp_agent_instances | from_yaml) }}
 
-- name: Validate normalized agent instances list
+- name: Validate agent instance list
   ansible.builtin.assert:
     that:
       - _azp_agent_instances is sequence
       - _azp_agent_instances is not string
       - _azp_agent_instances | length > 0
-    fail_msg: >-
-      azp_agent_instances must be a non-empty list. You can pass either a list
-      variable or a JSON/YAML list string (for example with -e).
     quiet: true
 
-- name: Validate each agent instance entry
+- name: Validate agent instance names
   ansible.builtin.assert:
     that:
       - _agent_instance is mapping
       - _agent_instance.name is defined
-      - _agent_instance.name | string | length > 0
-    fail_msg: >-
-      Each azp_agent_instances item must be an object with a non-empty 'name'
-      field. Invalid value: {{ _agent_instance }}
+      - _agent_instance.name is match('^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')
+    fail_msg: "Each agent needs a safe, nonempty name."
     quiet: true
   loop: "{{ _azp_agent_instances }}"
   loop_control:
     loop_var: _agent_instance
-    label: "{{ _agent_instance.name | default(_agent_instance | string) }}"
 
-# Step 1 – Resolve target version from GitHub Releases API
+- name: Reject duplicate agent names
+  ansible.builtin.assert:
+    that:
+      - (_azp_agent_instances | map(attribute='name') | unique | length) == (_azp_agent_instances | length)
+    quiet: true
+
 - name: Resolve Azure Pipelines Agent version
   ansible.builtin.include_tasks: resolve_version.yml
 
-# Step 2 – Download agent tarball (with SHA-256 verification)
-- name: Download Azure Pipelines Agent
-  ansible.builtin.include_tasks: download.yml
+- name: Validate resolved version and platform
+  ansible.builtin.assert:
+    that:
+      - _azp_resolved_version is match('^[0-9]+(\\.[0-9]+){2}(-[A-Za-z0-9.-]+)?$')
+      - _azp_platform in ['x64', 'arm64', 'arm']
+    quiet: true
 
-# Step 3 – Configure each agent instance (install / update)
-- name: Configure agent instances
-  ansible.builtin.include_tasks:
-    file: configure_instance.yml
-  loop: "{{ _azp_agent_instances }}"
-  loop_control:
-    loop_var: _instance
-    label: "{{ _instance.name }}"
+- name: Select the independently pinned archive checksum
+  ansible.builtin.set_fact:
+    _azp_checksum: "{{ azp_agent_archive_checksums.get(_azp_resolved_version, {}).get(_azp_platform, '') }}"
 
-# Step 4 – Summary
-- name: Display deployment summary
+- name: Require a pinned SHA-256 for this version and platform
+  ansible.builtin.assert:
+    that:
+      - _azp_checksum is string
+      - _azp_checksum is match('^[A-Fa-f0-9]{64}$')
+    fail_msg: "Provide azp_agent_archive_checksums for the resolved version and platform."
+    quiet: true
+
+- name: Skip live agent changes in check mode
   ansible.builtin.debug:
-    msg: |
-      ============================================
-      Azure Pipelines Agent deployment complete
-      ============================================
-      Version : {{ _azp_resolved_version }} {{ '(pre-release)' if (_azp_is_prerelease | bool) else '(stable)' }}
-      Platform: linux-{{ _azp_platform }}
-      Base dir: {{ azp_agent_base_dir }}
-      Pool    : {{ azp_pool_runtime_override if (azp_pool_runtime_override | default('') | length > 0) else azp_pool }}
-      Auth    : Service Principal ({{ azp_auth_type }})
-      Instances:
-      {% for inst in _azp_agent_instances %}
-        - {{ inst.name }} (pool: {{ azp_pool_runtime_override if (azp_pool_runtime_override | default('') | length > 0) else (inst.pool | default(azp_pool)) }})
-      {% endfor %}
-      ============================================
+    msg: "Agent deployment requires live verified staging; no changes made in check mode."
+  when: ansible_check_mode
+
+- name: Deploy verified agents
+  when: not ansible_check_mode
+  block:
+    - name: Check protected directory ancestors
+      ansible.builtin.script:
+        cmd: "{{ (role_path ~ '/files/check_protected_path.py') | quote }} {{ item | quote }}"
+        executable: /usr/bin/python3 -I
+      loop:
+        - "{{ azp_agent_base_dir }}"
+        - /var/lib/azure-pipelines-agent-provisioning
+        - /etc/systemd/system
+      become: true
+      changed_when: false
+
+    - name: Inspect the dedicated unpack account
+      ansible.builtin.getent:
+        database: passwd
+        key: azp-unpack
+        fail_key: false
+      become: true
+
+    - name: Reject an unexpected existing unpack account
+      ansible.builtin.assert:
+        that:
+          - >-
+            ansible_facts.getent_passwd['azp-unpack'] is none or
+            ((ansible_facts.getent_passwd['azp-unpack'][1] | int) in range(1, 1000) and
+             ansible_facts.getent_passwd['azp-unpack'][4] == '/nonexistent' and
+             ansible_facts.getent_passwd['azp-unpack'][5] == '/usr/sbin/nologin')
+        fail_msg: "The existing azp-unpack account is not a dedicated non-login system user."
+        quiet: true
+
+    - name: Inspect the dedicated unpack group
+      ansible.builtin.getent:
+        database: group
+        key: azp-unpack
+        fail_key: false
+      become: true
+
+    - name: Reject an unexpected existing unpack group
+      ansible.builtin.assert:
+        that:
+          - >-
+            ansible_facts.getent_group['azp-unpack'] is none or
+            ((ansible_facts.getent_group['azp-unpack'][1] | int) in range(1, 1000))
+        fail_msg: "The existing azp-unpack group is not an unprivileged system group."
+        quiet: true
+
+    - name: Create the dedicated unpack group
+      ansible.builtin.group:
+        name: azp-unpack
+        system: true
+        state: present
+      become: true
+
+    - name: Create the dedicated unpack user
+      ansible.builtin.user:
+        name: azp-unpack
+        group: azp-unpack
+        system: true
+        create_home: false
+        home: /nonexistent
+        shell: /usr/sbin/nologin
+        state: present
+      become: true
+
+    - name: Check unpack account identity and groups
+      ansible.builtin.command:
+        argv: [/usr/bin/id, "{{ item }}", azp-unpack]
+      loop: [-u, -g, -G]
+      register: _azp_unpack_identity
+      changed_when: false
+      become: true
+
+    - name: Reject privileged or shared unpack identities
+      ansible.builtin.assert:
+        that:
+          - (_azp_unpack_identity.results[0].stdout | int) in range(1, 1000)
+          - (_azp_unpack_identity.results[1].stdout | int) in range(1, 1000)
+          - _azp_unpack_identity.results[2].stdout == _azp_unpack_identity.results[1].stdout
+        fail_msg: "The unpack account must have a non-root system identity and only its dedicated group."
+        quiet: true
+
+    - name: Check whether sudo is installed
+      ansible.builtin.stat:
+        path: /usr/bin/sudo
+      become: true
+      register: _azp_sudo
+
+    - name: Check for sudo rights on the unpack account
+      ansible.builtin.command:
+        argv: [/usr/bin/sudo, -n, -l, -U, azp-unpack]
+      environment:
+        LC_ALL: C
+      become: true
+      register: _azp_unpack_sudo
+      changed_when: false
+      failed_when: false
+      when: _azp_sudo.stat.exists
+
+    - name: Reject unpack accounts with sudo rights
+      ansible.builtin.assert:
+        that:
+          - _azp_unpack_sudo.rc == 1
+          - >-
+            'not allowed to run sudo' in (_azp_unpack_sudo.stderr ~ _azp_unpack_sudo.stdout) or
+            'may not run sudo' in (_azp_unpack_sudo.stderr ~ _azp_unpack_sudo.stdout)
+        fail_msg: "The unpack account has sudo rights; use a dedicated account without sudo."
+        quiet: true
+      when: _azp_sudo.stat.exists
+
+    - name: Inspect the existing service account
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ azp_agent_user }}"
+        fail_key: false
+      become: true
+
+    - name: Reject an unexpected existing service account
+      ansible.builtin.assert:
+        that:
+          - >-
+            ansible_facts.getent_passwd[azp_agent_user] is none or
+            ((ansible_facts.getent_passwd[azp_agent_user][1] | int) > 0 and
+             ansible_facts.getent_passwd[azp_agent_user][4] == '/home/' ~ azp_agent_user and
+             ansible_facts.getent_passwd[azp_agent_user][5] == '/bin/bash')
+        fail_msg: "The existing service account must be non-root and match the configured home and shell."
+        quiet: true
+
+    - name: Inspect the existing service group
+      ansible.builtin.getent:
+        database: group
+        key: "{{ azp_agent_user }}"
+        fail_key: false
+      become: true
+
+    - name: Reject a root service group
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.getent_group[azp_agent_user] is none or (ansible_facts.getent_group[azp_agent_user][1] | int) > 0
+        quiet: true
+    - name: Create agent service group
+      ansible.builtin.group:
+        name: "{{ azp_agent_user }}"
+        state: present
+      become: true
+
+    - name: Create agent service user with read access to staged payload
+      ansible.builtin.user:
+        name: "{{ azp_agent_user }}"
+        group: "{{ azp_agent_user }}"
+        groups: azp-unpack
+        append: true
+        system: true
+        create_home: true
+        home: "/home/{{ azp_agent_user }}"
+        shell: /bin/bash
+        state: present
+      become: true
+
+    - name: Verify the service user is unprivileged
+      ansible.builtin.command:
+        argv: [/usr/bin/id, -u, "{{ azp_agent_user }}"]
+      become: true
+      register: _azp_user_id
+      changed_when: false
+      failed_when: _azp_user_id.rc != 0 or (_azp_user_id.stdout | int) == 0
+
+    - name: Inspect the protected agent base directory
+      ansible.builtin.stat:
+        path: "{{ azp_agent_base_dir }}"
+        follow: false
+      become: true
+      register: _azp_base
+
+    - name: Create protected agent base directory when absent
+      ansible.builtin.file:
+        path: "{{ azp_agent_base_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      become: true
+      when: not _azp_base.stat.exists
+
+    - name: Create protected staging parent
+      ansible.builtin.file:
+        path: /var/lib/azure-pipelines-agent-provisioning
+        state: directory
+        owner: root
+        group: azp-unpack
+        mode: '0710'
+      become: true
+
+    - name: Stage and deploy the verified archive
+      block:
+        - name: Download and extract archive to protected staging
+          ansible.builtin.include_tasks: download.yml
+
+        - name: Configure agent instances
+          ansible.builtin.include_tasks:
+            file: configure_instance.yml
+          loop: "{{ _azp_agent_instances }}"
+          loop_control:
+            loop_var: _instance
+            label: "{{ _instance.name }}"
+      always:
+        - name: Remove protected temporary staging
+          ansible.builtin.file:
+            path: "{{ _azp_stage.path }}"
+            state: absent
+          become: true
+          when: _azp_stage is defined and _azp_stage.path is defined
