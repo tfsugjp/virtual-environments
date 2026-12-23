@@ -171,6 +171,25 @@ class ProtectedPathTests(unittest.TestCase):
 
 
 class AzureAgentRoleTests(unittest.TestCase):
+    def test_acl_tools_and_unprivileged_access_are_checked_before_staging(self):
+        tasks = list(all_tasks(read_tasks("main.yml")))
+        names = [task["name"] for task in tasks]
+        install = names.index("Install POSIX ACL tools for unprivileged Ansible become")
+        probe = names.index("Verify Ansible can access temporary files as both unprivileged users")
+        stage = names.index("Stage and deploy the verified archive")
+        self.assertLess(install, probe)
+        self.assertLess(probe, stage)
+        acl = tasks[install]["ansible.builtin.apt"]
+        self.assertEqual(acl["name"], "acl")
+        self.assertEqual(acl["state"], "present")
+        self.assertFalse(acl["install_recommends"])
+        self.assertTrue(acl["fail_on_autoremove"])
+        self.assertTrue(acl["force_apt_get"])
+        self.assertTrue(tasks[install]["become"])
+        self.assertEqual(tasks[probe]["become_user"], "{{ item }}")
+        self.assertEqual(tasks[probe]["loop"], ["azp-unpack", "{{ azp_agent_user }}"])
+        self.assertIn("ansible.builtin.script", tasks[probe])
+
     def test_pinned_checksum_private_staging_and_unprivileged_extraction(self):
         main = list(all_tasks(read_tasks("main.yml")))
         download = read_tasks("download.yml")

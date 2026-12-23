@@ -89,6 +89,15 @@
       become: true
       changed_when: false
 
+    - name: Install POSIX ACL tools for unprivileged Ansible become
+      ansible.builtin.apt:
+        name: acl
+        state: present
+        install_recommends: false
+        fail_on_autoremove: true
+        force_apt_get: true
+      become: true
+
     - name: Inspect the dedicated unpack account
       ansible.builtin.getent:
         database: passwd
@@ -242,6 +251,17 @@
       register: _azp_user_id
       changed_when: false
       failed_when: _azp_user_id.rc != 0 or (_azp_user_id.stdout | int) == 0
+
+    - name: Verify Ansible can access temporary files as both unprivileged users
+      ansible.builtin.script:
+        cmd: "{{ (role_path ~ '/files/check_protected_path.py') | quote }} /"
+        executable: /usr/bin/python3 -I
+      become: true
+      become_user: "{{ item }}"
+      loop:
+        - azp-unpack
+        - "{{ azp_agent_user }}"
+      changed_when: false
 
     - name: Inspect the protected agent base directory
       ansible.builtin.stat:
