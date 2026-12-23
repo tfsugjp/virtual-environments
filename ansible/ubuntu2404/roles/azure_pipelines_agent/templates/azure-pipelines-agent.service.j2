@@ -1,0 +1,17 @@
+# Managed by Ansible. Agent files are writable by the service user.
+[Unit]
+Description=Azure Pipelines Agent ({{ _instance.name }})
+After=network.target
+
+[Service]
+User={{ azp_agent_user }}
+WorkingDirectory={{ _inst_dir }}
+ExecStart={{ _inst_dir }}/runsvc.sh
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=300
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

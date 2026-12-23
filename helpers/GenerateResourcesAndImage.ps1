@@ -1,5 +1,7 @@
 import-module az.Resources
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'AzureNetworkRestrictions.ps1')
+. (Join-Path $PSScriptRoot 'PackerPrerequisites.ps1')
 
 enum ImageType {
     Windows2022         = 1
@@ -78,24 +80,30 @@ function Get-GitHubActionsOidcIdToken {
         [Parameter(Mandatory = $True)]
         [string] $RequestUrl,
         [Parameter(Mandatory = $True)]
-        [string] $RequestToken,
-        [Parameter(Mandatory = $False)]
-        [string] $Audience = 'api://AzureADTokenExchange'
+        [string] $RequestToken
     )
 
+    $uri = $null
+    if (-not [Uri]::TryCreate($RequestUrl, [UriKind]::Absolute, [ref] $uri) -or
+        $uri.Scheme -ne 'https' -or -not $uri.IsDefaultPort -or $uri.UserInfo -or $uri.Fragment -or
+        $uri.DnsSafeHost -notmatch '^([a-z0-9-]+[.])*actions[.]githubusercontent[.]com$' -or
+        $uri.Query -match '(^|[?&])audience=') {
+        throw 'The GitHub Actions OIDC request endpoint is invalid.'
+    }
+    $Audience = 'api://AzureADTokenExchange'
     $separator = if ($RequestUrl -match '\?') { '&' } else { '?' }
     $urlWithAudience = "${RequestUrl}${separator}audience=$([System.Uri]::EscapeDataString($Audience))"
     $headers = @{ Authorization = "Bearer $RequestToken" }
 
     try {
-        $response = Invoke-RestMethod -Method Get -Uri $urlWithAudience -Headers $headers
+        $response = Invoke-RestMethod -Method Get -Uri $urlWithAudience -Headers $headers -MaximumRedirection 0 -ErrorAction Stop -Verbose:$false -Debug:$false
     }
     catch {
-        throw "Failed to request GitHub Actions OIDC ID token. Ensure workflow permissions include 'id-token: write'. Details: $($_.Exception.Message)"
+        throw "Failed to request GitHub Actions OIDC ID token. Ensure workflow permissions include 'id-token: write'."
     }
 
-    if ([string]::IsNullOrEmpty($response.value)) {
-        throw "GitHub Actions OIDC token response did not contain a 'value' field."
+    if ($response.value -isnot [string] -or $response.value -notmatch '^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$') {
+        throw 'GitHub Actions did not return a valid OIDC ID token.'
     }
 
     return $response.value
@@ -110,6 +118,42 @@ function Start-Sleep($seconds) {
         [System.Threading.Thread]::Sleep(500)
     }
     Write-Progress -Activity "Sleeping" -Status "Sleeping..." -SecondsRemaining 0 -Completed
+}
+
+function Invoke-PackerWithProtectedVariables {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)][string] $PackerPath,
+        [Parameter(Mandatory = $true)][string[]] $Arguments,
+        [Parameter(Mandatory = $true)][hashtable] $Variables
+    )
+
+    $previous = @{}
+    $credentialDefaults = @('ARM_CLIENT_SECRET', 'ARM_CLIENT_CERT_PATH', 'ARM_CLIENT_JWT', 'ARM_OBJECT_ID')
+    $names = @($Variables.Keys | ForEach-Object { "PKR_VAR_$_" }) + @('PACKER_LOG', 'PACKER_LOG_PATH') + $credentialDefaults
+    try {
+        foreach ($name in $names) {
+            $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        }
+        foreach ($key in $Variables.Keys) {
+            $value = if ($null -eq $Variables[$key]) { $null } else { [string] $Variables[$key] }
+            [Environment]::SetEnvironmentVariable("PKR_VAR_$key", $value, 'Process')
+        }
+        # Debug logging can include provider request data.
+        [Environment]::SetEnvironmentVariable('PACKER_LOG', $null, 'Process')
+        [Environment]::SetEnvironmentVariable('PACKER_LOG_PATH', $null, 'Process')
+        # Do not let unrelated Azure credentials override the selected identity.
+        foreach ($name in $credentialDefaults) {
+            [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+        }
+        & $PackerPath @Arguments
+        if ($LASTEXITCODE -ne 0) { throw 'Packer command failed.' }
+    }
+    finally {
+        foreach ($name in $previous.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+        }
+    }
 }
 
 Function GenerateResourcesAndImage {
@@ -146,8 +190,13 @@ Function GenerateResourcesAndImage {
         .PARAMETER OidcRequestUrl
             GitHub Actions OIDC request URL.
         .PARAMETER RestrictToAgentIpAddress
-            If set, access to the VM used by packer to generate the image is restricted to the public IP address this script is run from. 
-            This parameter cannot be used in combination with the virtual_network_name packer parameter.
+            This legacy option is rejected. Specify NetworkAccess explicitly for public builds.
+        .PARAMETER NetworkAccess
+            Explicit private virtual network or public CIDR and communicator port configuration.
+            If omitted, the template uses its private virtual network defaults.
+        .PARAMETER AzureWinRMPreflightFile
+            The public certificate preflight file produced by Invoke-AzureWinRMPreflight.ps1.
+            Windows builds also accept the AZURE_WINRM_PREFLIGHT_FILE environment variable.
         .PARAMETER OnError
             Specify how packer handles an error during image creation.
             Options:
@@ -159,7 +208,7 @@ Function GenerateResourcesAndImage {
         .PARAMETER Tags
             Tags to be applied to the Azure resources created.
         .PARAMETER PluginVersion
-            Specify the version of the packer Azure plugin to use. The default is "2.2.1".
+            Specify the version of the packer Azure plugin to use. The default is "2.6.5".
         .PARAMETER AmazonPluginVersion
             Specify the version of the Packer Amazon plugin required by Ubuntu templates. The default is "1.8.2".
         .EXAMPLE
@@ -195,9 +244,13 @@ Function GenerateResourcesAndImage {
         [ValidateNotNullOrEmpty()]
         [string] $OidcRequestUrl,
         [Parameter(Mandatory = $False)]
-        [string] $PluginVersion = "2.2.1",
+        [string] $PluginVersion = "2.6.5",
         [Parameter(Mandatory = $False)]
         [switch] $RestrictToAgentIpAddress,
+        [Parameter(Mandatory = $False)]
+        [object] $NetworkAccess,
+        [Parameter(Mandatory = $False)]
+        [string] $AzureWinRMPreflightFile = $env:AZURE_WINRM_PREFLIGHT_FILE,
         [Parameter(Mandatory = $False)]
         [ValidateSet("abort", "ask", "cleanup", "run-cleanup-provisioner")]
         [string] $OnError = "ask",
@@ -221,30 +274,18 @@ Function GenerateResourcesAndImage {
     $PackerTemplate = Get-PackerTemplate -RepositoryRoot $ImageGenerationRepositoryRoot -ImageType $ImageType
     Write-Debug "Template path: $($PackerTemplate.Path)."
 
-    # Prepare list of allowed inbound IP addresses
     if ($RestrictToAgentIpAddress) {
-        $AgentIp = (Invoke-RestMethod https://ipinfo.io/json).ip
-        if (-not $AgentIp) {
-            throw "Unable to determine agent IP address."
-        }
-
-        Write-Host "Access to packer generated VM will be restricted to agent IP Address: $AgentIp."
-        if ($PSVersionTable.PSVersion.Major -eq 5) {
-            Write-Verbose "PowerShell 5 detected. Replacing double quotes with escaped double quotes in allowed inbound IP addresses."
-            $AllowedInboundIpAddresses = '[\"{0}\"]' -f $AgentIp
-        }
-        elseif ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -le 2) {
-            Write-Verbose "PowerShell 7.0-7.2 detected. Replacing double quotes with escaped double quotes in allowed inbound IP addresses."
-            $AllowedInboundIpAddresses = '[\"{0}\"]' -f $AgentIp
-        }
-        else {
-            $AllowedInboundIpAddresses = '["{0}"]' -f $AgentIp
-        }
+        throw 'RestrictToAgentIpAddress is no longer supported. Specify NetworkAccess with explicit public CIDRs and the image communicator port.'
     }
-    else {
-        $AllowedInboundIpAddresses = "[]"
+    $networkAccessJson = $null
+    if ($PSBoundParameters.ContainsKey('NetworkAccess')) {
+        $communicatorPort = if ($ImageType.ToString() -like 'Windows*') { 5986 } else { 22 }
+        $validatedNetworkAccess = ConvertTo-AzurePackerNetworkAccess -NetworkAccess $NetworkAccess -CommunicatorPort $communicatorPort
+        $networkAccessJson = $validatedNetworkAccess | ConvertTo-Json -Depth 5 -Compress
     }
-    Write-Debug "Allowed inbound IP addresses: $AllowedInboundIpAddresses."
+    if ($UseOidc -and [string]::IsNullOrEmpty($AzureClientId)) {
+        throw 'AzureClientId is required for OIDC authentication.'
+    }
 
     # Prepare tags
     $TagsList = $Tags.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }
@@ -260,56 +301,54 @@ Function GenerateResourcesAndImage {
     }
     Write-Debug "Tags JSON: $TagsJson."
 
-    $InstallPassword = $env:UserName + [System.GUID]::NewGuid().ToString().ToUpper()
+    $InstallPassword = [System.GUID]::NewGuid().ToString('N').ToUpperInvariant() +
+        [System.GUID]::NewGuid().ToString('N').ToLowerInvariant() + 'Aa1'
 
-    Write-Host "Downloading packer plugins..."
-    & $PackerBinary plugins install github.com/hashicorp/azure $PluginVersion
+    Write-Host "Initializing Packer plugins..."
+    Initialize-PackerTemplate -PackerPath $PackerBinary.Source -TemplatePath $PackerTemplate.Path `
+        -AzurePluginVersion $PluginVersion -AmazonPluginVersion $AmazonPluginVersion
 
-    if ($LastExitCode -ne 0) {
-        throw "Packer plugins download failed."
+    $protectedVariables = @{
+        client_secret = 'fake'
+        client_jwt = ''
+        install_password = $InstallPassword
+        network_access = $networkAccessJson
     }
-
-    if ($PackerTemplate.ImageOS -like "ubuntu*") {
-        # Packer decodes all sources in the template directory, including unselected AWS sources.
-        & $PackerBinary plugins install github.com/hashicorp/amazon $AmazonPluginVersion
-
-        if ($LastExitCode -ne 0) {
-            throw "Packer Amazon plugin download failed."
+    if ($PackerTemplate.ImageOS -like 'win*') {
+        if ([string]::IsNullOrWhiteSpace($AzureWinRMPreflightFile)) {
+            throw 'Windows builds require -AzureWinRMPreflightFile or AZURE_WINRM_PREFLIGHT_FILE.'
         }
+        $preflightFile = Get-Item -LiteralPath $AzureWinRMPreflightFile -ErrorAction Stop
+        if ($preflightFile.PSIsContainer) { throw 'The Azure WinRM preflight path must be a file.' }
+        $protectedVariables.azure_winrm_preflight_file = $preflightFile.FullName
     }
-
-    Write-Host "Validating packer template..."
-    $validateClientSecret = "fake"
-    if ($UseOidc) {
-        $validateClientSecret = ""
-    }
-
-    & $PackerBinary validate `
-        "-only=$($PackerTemplate.BuildName).*" `
-        "-var=client_id=fake" `
-        "-var=client_secret=$($validateClientSecret)" `
-        "-var=oidc_request_token=fake" `
-        "-var=oidc_request_url=fake" `
-        "-var=subscription_id=$($SubscriptionId)" `
-        "-var=tenant_id=fake" `
-        "-var=location=$($AzureLocation)" `
-        "-var=image_os=$($PackerTemplate.ImageOS)" `
-        "-var=managed_image_name=$($ManagedImageName)" `
-        "-var=managed_image_resource_group_name=$($ResourceGroupName)" `
-        "-var=install_password=$($InstallPassword)" `
-        "-var=allowed_inbound_ip_addresses=$($AllowedInboundIpAddresses)" `
-        "-var=azure_tags=$($TagsJson)" `
+    $commonPackerArguments = @(
+        "-only=$($PackerTemplate.BuildName).*"
+        "-var=subscription_id=$SubscriptionId"
+        "-var=location=$AzureLocation"
+        "-var=image_os=$($PackerTemplate.ImageOS)"
+        "-var=managed_image_name=$ManagedImageName"
+        "-var=managed_image_resource_group_name=$ResourceGroupName"
+        "-var=azure_tags=$TagsJson"
         $PackerTemplate.Path
+    )
+    Write-Host "Validating packer template..."
+    Invoke-PackerWithProtectedVariables -PackerPath $PackerBinary.Source `
+        -Arguments (@('validate', '-var=client_id=fake', '-var=tenant_id=fake') + $commonPackerArguments) `
+        -Variables $protectedVariables
 
-    if ($LastExitCode -ne 0) {
-        throw "Packer template validation failed."
-    }
-
+    $ADCleanupRequired = $false
+    $ServicePrincipalAppId = $null
     try {
         # Login to Azure subscription
         if ([string]::IsNullOrEmpty($AzureClientId)) {
             Write-Verbose "No AzureClientId was provided, will use interactive login."
             az login --output none
+            if ($LASTEXITCODE -ne 0) { throw 'Azure interactive login failed.' }
+            az account set --subscription $SubscriptionId
+            if ($LASTEXITCODE -ne 0) { throw 'Azure subscription selection failed.' }
+            $ResourceGroupExists = [System.Convert]::ToBoolean((az group exists --name $ResourceGroupName))
+            if ($LASTEXITCODE -ne 0) { throw 'Azure resource group lookup failed.' }
         }
         elseif ($UseOidc) {
             if ([string]::IsNullOrEmpty($AzureTenantId)) {
@@ -318,23 +357,36 @@ Function GenerateResourcesAndImage {
 
             Write-Verbose "Using OIDC service principal login (federated credentials)."
             $idToken = Get-GitHubActionsOidcIdToken -RequestUrl $OidcRequestUrl -RequestToken $OidcRequestToken
-            az login --service-principal --username $AzureClientId --tenant $AzureTenantId --federated-token $idToken --output none
+            try {
+                $azureContext = Connect-AzAccount -ServicePrincipal -ApplicationId $AzureClientId -Tenant $AzureTenantId `
+                    -FederatedToken $idToken -Subscription $SubscriptionId -Scope Process -ErrorAction Stop -Debug:$false -Verbose:$false
+            }
+            catch { throw 'Azure federated authentication failed.' }
+            finally { $idToken = $null }
         }
         else {
             if ([string]::IsNullOrEmpty($AzureClientSecret) -or [string]::IsNullOrEmpty($AzureTenantId)) {
                 throw "AzureClientSecret and AzureTenantId are required for service principal login unless -UseOidc is specified."
             }
             Write-Verbose "AzureClientId was provided, will use service principal login (client secret)."
-            az login --service-principal --username $AzureClientId --password=$AzureClientSecret --tenant $AzureTenantId --output none
+            $secret = ConvertTo-SecureString $AzureClientSecret -AsPlainText -Force
+            $credential = [PSCredential]::new($AzureClientId, $secret)
+            try {
+                $azureContext = Connect-AzAccount -ServicePrincipal -Credential $credential -Tenant $AzureTenantId `
+                    -Subscription $SubscriptionId -Scope Process -ErrorAction Stop -Debug:$false -Verbose:$false
+            }
+            catch { throw 'Azure service principal authentication failed.' }
+            finally { $credential = $null; $secret = $null }
         }
 
-        az account set --subscription $SubscriptionId
-        if ($LastExitCode -ne 0) {
-            throw "Failed to login to Azure subscription '$SubscriptionId'."
+        if (-not [string]::IsNullOrEmpty($AzureClientId)) {
+            try {
+                $ResourceGroupExists = [bool] (Get-AzResourceGroup -Name $ResourceGroupName -DefaultProfile $azureContext.Context -ErrorAction Stop)
+            }
+            catch { throw "Resource group '$ResourceGroupName' could not be found or accessed." }
         }
 
         # Check resource group
-        $ResourceGroupExists = [System.Convert]::ToBoolean((az group exists --name $ResourceGroupName));
         if ($ResourceGroupExists) {
             Write-Verbose "Resource group '$ResourceGroupName' already exists."
         }
@@ -370,9 +422,6 @@ Function GenerateResourcesAndImage {
                 $ServicePrincipalAppId = $AzureClientId
                 $ServicePrincipalPassword = ""
                 $TenantId = $AzureTenantId
-                # Avoid leaking OIDC request values via command line arguments.
-                $env:PKR_VAR_oidc_request_token = $OidcRequestToken
-                $env:PKR_VAR_oidc_request_url = $OidcRequestUrl
             }
             else {
                 if ([string]::IsNullOrEmpty($AzureClientSecret) -or [string]::IsNullOrEmpty($AzureTenantId)) {
@@ -386,33 +435,25 @@ Function GenerateResourcesAndImage {
         Write-Debug "Service principal app id: $ServicePrincipalAppId."
         Write-Debug "Tenant id: $TenantId."
 
-        & $PackerBinary build -on-error="$($OnError)" `
-            -only "$($PackerTemplate.BuildName).*" `
-            -var "client_id=$($ServicePrincipalAppId)" `
-            -var "client_secret=$($ServicePrincipalPassword)" `
-            -var "oidc_request_token=$($env:PKR_VAR_oidc_request_token)" `
-            -var "oidc_request_url=$($env:PKR_VAR_oidc_request_url)" `
-            -var "subscription_id=$($SubscriptionId)" `
-            -var "tenant_id=$($TenantId)" `
-            -var "location=$($AzureLocation)" `
-            -var "image_os=$($PackerTemplate.ImageOS)" `
-            -var "managed_image_name=$($ManagedImageName)" `
-            -var "managed_image_resource_group_name=$($ResourceGroupName)" `
-            -var "install_password=$($InstallPassword)" `
-            -var "allowed_inbound_ip_addresses=$($AllowedInboundIpAddresses)" `
-            -var "azure_tags=$($TagsJson)" `
-            $PackerTemplate.Path
-
-        if ($LastExitCode -ne 0) {
-            throw "Failed to build image."
+        $protectedVariables.client_secret = $ServicePrincipalPassword
+        if ($UseOidc) {
+            # Request a fresh assertion immediately before Packer starts.
+            $protectedVariables.client_jwt = Get-GitHubActionsOidcIdToken -RequestUrl $OidcRequestUrl -RequestToken $OidcRequestToken
+        }
+        try {
+            Invoke-PackerWithProtectedVariables -PackerPath $PackerBinary.Source `
+                -Arguments (@('build', "-on-error=$OnError", "-var=client_id=$ServicePrincipalAppId", "-var=tenant_id=$TenantId") + $commonPackerArguments) `
+                -Variables $protectedVariables
+        } finally {
+            $protectedVariables.client_jwt = ''
         }
     } catch {
-        Write-Error $_
+        throw
     } finally {
         Write-Verbose "`nCleaning up..."
 
         # Remove ADServicePrincipal and ADApplication
-        if ($ADCleanupRequired) {
+        if ($ADCleanupRequired -and $ServicePrincipalAppId) {
             Write-Host "Removing ADServicePrincipal..."
             if (az ad sp show --id $ServicePrincipalAppId --query id) {
                 az ad sp delete --id $ServicePrincipalAppId

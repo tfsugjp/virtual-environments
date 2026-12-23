@@ -1,122 +1,89 @@
 ---
-# =============================================================================
-# Download Azure Pipelines Agent tarball
-# =============================================================================
-# Depends on: resolve_version.yml having set _azp_resolved_version,
-#             _azp_release_json, _azp_platform, _azp_github_api_headers
-# Outputs:
-#   _azp_tarball_path  – path to downloaded tarball on remote host
-#   _azp_checksum      – SHA-256 checksum of the tarball
+- name: Create private root-owned staging directory
+  ansible.builtin.tempfile:
+    state: directory
+    path: /var/lib/azure-pipelines-agent-provisioning
+    prefix: archive-
+  become: true
+  register: _azp_stage
 
-- name: Compute agent asset names
+- name: Set archive and payload locations
   ansible.builtin.set_fact:
-    _azp_tarball_name: "vsts-agent-linux-{{ _azp_platform }}-{{ _azp_resolved_version }}.tar.gz"
-    _azp_download_url: "https://download.agent.dev.azure.com/agent/{{ _azp_resolved_version }}/vsts-agent-linux-{{ _azp_platform }}-{{ _azp_resolved_version }}.tar.gz"
-    _azp_tarball_path: "/tmp/vsts-agent-linux-{{ _azp_platform }}-{{ _azp_resolved_version }}.tar.gz"
+    _azp_tarball_path: "{{ _azp_stage.path }}/agent.tar.gz"
+    _azp_payload_path: "{{ _azp_stage.path }}/payload"
+    _azp_download_url: >-
+      https://download.agent.dev.azure.com/agent/{{ _azp_resolved_version }}/vsts-agent-linux-{{ _azp_platform }}-{{ _azp_resolved_version }}.tar.gz
 
-# ---- Retrieve checksum from assets.json ----------------------------------
-
-- name: Locate assets.json in release assets
-  ansible.builtin.set_fact:
-    _azp_assets_json_url: >-
-      {{
-        (_azp_release_json.assets
-          | selectattr('name', 'equalto', 'assets.json')
-          | map(attribute='browser_download_url')
-          | list
-          | first)
-        | default('')
-      }}
-
-- name: Download assets.json for checksum lookup
-  ansible.builtin.uri:
-    url: "{{ _azp_assets_json_url }}"
-    method: GET
-    return_content: true
-    status_code: [200]
-    headers:
-      User-Agent: "tfsug-virtual-environments"
-  register: _azp_assets_json_resp
-  retries: 5
-  delay: 2
-  until: _azp_assets_json_resp is succeeded
-  changed_when: false
-  check_mode: false
-  when: _azp_assets_json_url | length > 0
-
-- name: Extract SHA-256 checksum from assets.json
-  ansible.builtin.set_fact:
-    _azp_checksum: >-
-      {{
-        (
-          _azp_assets_json_resp.json
-          if 'json' in _azp_assets_json_resp
-          else (_azp_assets_json_resp.content | from_json)
-        )
-        | selectattr('name', 'equalto', _azp_tarball_name)
-        | map(attribute='hash')
-        | list
-        | first
-        | default('')
-      }}
-    _azp_checksum_algorithm: sha256
-  when: _azp_assets_json_url | length > 0
-
-- name: Retrieve archive Content-MD5 when SHA-256 is unavailable
-  ansible.builtin.uri:
-    url: "{{ _azp_download_url }}"
-    method: HEAD
-    status_code: [200]
-    return_content: false
-  register: _azp_download_head
-  changed_when: false
-  check_mode: false
-  when: (_azp_checksum | default('') | length) == 0
-
-- name: Require archive Content-MD5 when SHA-256 is unavailable
-  ansible.builtin.assert:
-    that:
-      - _azp_download_head.content_md5 is defined
-    fail_msg: >-
-      The release does not provide a SHA-256 checksum and the archive endpoint
-      did not provide Content-MD5. Refusing to download without integrity
-      verification.
-  when: (_azp_checksum | default('') | length) == 0
-
-- name: Decode archive Content-MD5
-  ansible.builtin.command:
-    argv:
-      - python3
-      - -c
-      - "import base64, sys; print(base64.b64decode(sys.argv[1], validate=True).hex())"
-      - "{{ _azp_download_head.content_md5 }}"
-  register: _azp_content_md5_hex
-  changed_when: false
-  check_mode: false
-  when: (_azp_checksum | default('') | length) == 0
-
-- name: Set archive checksum from Content-MD5
-  ansible.builtin.set_fact:
-    _azp_checksum: "{{ _azp_content_md5_hex.stdout }}"
-    _azp_checksum_algorithm: md5
-  when: (_azp_checksum | default('') | length) == 0
-
-# ---- Download tarball ----------------------------------------------------
-
-- name: Download Azure Pipelines Agent tarball (with checksum)
+- name: Download archive with the pinned SHA-256
   ansible.builtin.get_url:
     url: "{{ _azp_download_url }}"
     dest: "{{ _azp_tarball_path }}"
-    mode: '0644'
-    checksum: "{{ _azp_checksum_algorithm }}:{{ _azp_checksum }}"
-    force: false
+    checksum: "sha256:{{ _azp_checksum }}"
+    validate_certs: true
+    owner: root
+    group: root
+    mode: '0600'
+  become: true
   register: _azp_download
   retries: 5
   delay: 3
   until: _azp_download is succeeded
-  become: true
-  when: (_azp_checksum | default('')) | length > 0
 
-- name: Display download result
-  ansible.builtin.debug:
-    msg: "Agent tarball ready at {{ _azp_tarball_path }} (version {{ _azp_resolved_version }})"
+- name: Permit only the unpack group to read the verified archive
+  ansible.builtin.file:
+    path: "{{ _azp_tarball_path }}"
+    owner: root
+    group: azp-unpack
+    mode: '0640'
+  become: true
+
+- name: Create the unprivileged extraction directory
+  ansible.builtin.file:
+    path: "{{ _azp_payload_path }}"
+    state: directory
+    owner: azp-unpack
+    group: azp-unpack
+    mode: '0750'
+  become: true
+
+- name: Permit the unpack group to traverse verified staging
+  ansible.builtin.file:
+    path: "{{ _azp_stage.path }}"
+    state: directory
+    owner: root
+    group: azp-unpack
+    mode: '0710'
+  become: true
+
+- name: Verify and extract archive as the dedicated unpack user
+  ansible.builtin.script:
+    cmd: >-
+      {{ (role_path ~ '/files/extract_verified_archive.py') | quote }} extract
+      {{ _azp_tarball_path | quote }} {{ _azp_payload_path | quote }} {{ _azp_checksum | quote }}
+    executable: /usr/bin/python3 -I
+  become: true
+  become_user: azp-unpack
+
+- name: Inspect required upstream agent files before stopping any service
+  ansible.builtin.stat:
+    path: "{{ _azp_payload_path }}/{{ item }}"
+    follow: false
+    get_checksum: false
+  loop:
+    - config.sh
+    - bin/runsvc.sh
+    - bin/Agent.Listener
+    - bin/AgentService.js
+  become: true
+  become_user: azp-unpack
+  register: _azp_payload_files
+
+- name: Require the expected upstream agent files
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - not (item.stat.islnk | default(false))
+      - item.item == 'bin/AgentService.js' or (item.stat.executable | default(false))
+    fail_msg: "The verified archive is missing a required agent file."
+    quiet: true
+  loop: "{{ _azp_payload_files.results }}"

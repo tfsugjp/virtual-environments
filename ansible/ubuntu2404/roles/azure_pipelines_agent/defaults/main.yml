@@ -1,70 +1,24 @@
 ---
-# =============================================================================
-# Azure Pipelines Agent - Default Variables
-# =============================================================================
-# Sensitive values (azp_client_secret, etc.) should be injected at runtime
-# (environment variables or -e), or stored in encrypted files when needed.
+# Azure Pipelines agent configuration. Supply credentials through Ansible Vault.
+# The archive checksum must be pinned independently for each version and platform.
+# Example structure: { "4.269.0": { "x64": "<64 hexadecimal characters>" } }
+azp_agent_archive_checksums: {}
 
-# ---------------------------------------------------------------------------
-# Azure DevOps Organisation
-# ---------------------------------------------------------------------------
-# Required.  Example: https://dev.azure.com/myorg
-# azp_url: ""
-
-# ---------------------------------------------------------------------------
-# Authentication – Service Principal (SP)
-# ---------------------------------------------------------------------------
-azp_auth_type: "sp"         # Currently only 'sp' is implemented
-# azp_client_id: ""         # Azure AD Application (client) ID
-# azp_tenant_id: ""         # Azure AD Directory (tenant) ID
-# azp_client_secret: ""     # Client secret (vault encrypted)
-
-# ---------------------------------------------------------------------------
-# Agent Pool
-# ---------------------------------------------------------------------------
+azp_auth_type: "sp"
 azp_pool: "Default"
-# Optional: force one pool for all instances at runtime (e.g. via AZP_POOL)
 azp_pool_runtime_override: ""
-
-# ---------------------------------------------------------------------------
-# Agent Installation
-# ---------------------------------------------------------------------------
 azp_agent_base_dir: "/opt/azure-pipelines-agent"
 azp_agent_user: "azpagent"
 azp_agent_work_dir: "_work"
 azp_replace_existing: true
 azp_force_reinstall: false
-azp_no_log_sensitive: true
 
-# ---------------------------------------------------------------------------
-# Agent Instances (multi-agent)
-# ---------------------------------------------------------------------------
-# Each element requires 'name'.  Optional 'pool' overrides azp_pool per
-# instance.
-#
-# azp_agent_instances:
-#   - { name: "agent-1" }
-#   - { name: "agent-2", pool: "GPU-Pool" }
 azp_agent_instances:
   - name: "agent-1"
 
-# ---------------------------------------------------------------------------
-# Version Resolution
-# ---------------------------------------------------------------------------
-# Set to 'latest' to auto-resolve from GitHub Releases.
-# Set to a specific version (e.g. '4.269.0') to pin.
 azp_agent_version: "latest"
-
-# Include pre-release versions when resolving 'latest'.
 azp_include_prerelease: true
-
-# Optional GitHub token to avoid API rate-limiting (60 req/h unauthenticated).
 azp_github_token: ""
-
-# ---------------------------------------------------------------------------
-# Misc
-# ---------------------------------------------------------------------------
-# Architecture mapping (auto-detected, override only if needed)
 _azp_arch_map:
   x86_64: "x64"
   amd64: "x64"

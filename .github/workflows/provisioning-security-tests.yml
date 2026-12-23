@@ -1,0 +1,46 @@
+name: Provisioning Security Tests
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  security-tests:
+    name: Security tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Set up Packer
+        uses: hashicorp/setup-packer@v3
+        with:
+          version: '1.16.3'
+
+      - name: Check required tools
+        shell: pwsh
+        run: |
+          $null = Get-Command pwsh, git, openssl, packer -ErrorAction Stop
+
+      - name: Install test dependency
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: PyYAML==6.0.2
+
+      - name: Run security regression tests
+        run: python -m unittest discover -s ansible/tests -p 'test_*security.py'
+
+      - name: Run Git live installer regression tests
+        run: python -m unittest discover -s ansible/tests -p 'test_git_live_installers.py'
