@@ -13,8 +13,7 @@ import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
-import unittest
-from unittest import mock
+from unittest import TestCase, main, mock, skipUnless
 
 
 HELPERS = Path(__file__).resolve().parents[2] / "images/ubuntu/scripts/helpers"
@@ -59,8 +58,8 @@ class TestProtection:
             os.close(fd)
 
 
-@unittest.skipUnless(os.name == "posix", "requires POSIX directory descriptors")
-class MinicondaQuarantineTests(unittest.TestCase):
+@skipUnless(os.name == "posix", "requires POSIX directory descriptors")
+class MinicondaQuarantineTests(TestCase):
     def setUp(self):
         self.module = load_module()
         previous_umask = os.umask(0o022)
@@ -766,8 +765,8 @@ class MinicondaQuarantineTests(unittest.TestCase):
                          {"identity": self.module.identity(before), "pair": before, "metadata": metadata})
         self.assertFalse(self.state.exists())
 
-    @unittest.skipUnless(sys.platform.startswith("linux") and os.geteuid() == 0 and Path("/root").is_dir(),
-                         "requires Linux root and a protected /root")
+    @skipUnless(sys.platform.startswith("linux") and os.geteuid() == 0 and Path("/root").is_dir(),
+                "requires Linux root and a protected /root")
     def test_real_checker_accepts_only_after_quarantine(self):
         protection = SimpleNamespace(**runpy.run_path(str(HELPERS / "repair-protected-directories.py")))
         with tempfile.TemporaryDirectory(dir="/root") as temp:
@@ -796,4 +795,4 @@ class MinicondaQuarantineTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    main()

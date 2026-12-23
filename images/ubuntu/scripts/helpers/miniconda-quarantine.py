@@ -119,6 +119,7 @@ def write_record(fd, name, data):
         try:
             os.unlink(temporary, dir_fd=fd)
         except FileNotFoundError:
+            # The temporary file has normally been moved into place by os.replace.
             pass
 
 
@@ -154,6 +155,7 @@ class MinicondaTransaction:
             os.mkdir(STATE, 0o700, dir_fd=base_fd)
             os.fsync(base_fd)
         except FileExistsError:
+            # The existing directory is validated below before it is used.
             pass
         with self.directory(base_fd, STATE, path, private=True) as fd:
             fcntl.flock(fd, fcntl.LOCK_EX)
@@ -171,6 +173,7 @@ class MinicondaTransaction:
             os.mkdir(name, 0o700, dir_fd=state_fd)
             os.fsync(state_fd)
         except FileExistsError:
+            # The existing directory is validated below before it is used.
             pass
         with self.directory(state_fd, name, path, private=True) as fd:
             yield fd
@@ -459,6 +462,7 @@ class MinicondaTransaction:
                                               overrides={b"pkgs": before["cache"]})
                         observed = hashes["pkgs"]
         except (OSError, ValueError):
+            # A failed scan still requires restoring the cache for review.
             pass
         reason = ("cache-scan-unavailable" if observed is None else
                   "cache-contents-changed" if observed != before["snapshot"]["pkgs"] else
