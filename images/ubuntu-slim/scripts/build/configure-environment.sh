@@ -21,13 +21,24 @@ set_etc_environment_variable "ACCEPT_EULA" "Y"
 mkdir -p /etc/skel/.config/configstore
 set_etc_environment_variable "XDG_CONFIG_HOME" '$HOME/.config'
 
-# Prepare directory and env variable for toolcache
-echo "Setting up AGENT_TOOLSDIRECTORY and RUNNER_TOOL_CACHE variable to /opt/hostedtoolcache"
-AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
-mkdir $AGENT_TOOLSDIRECTORY
+# Keep the provisioning cache protected. Jobs may write only to their own cache.
+source "$HELPER_SCRIPTS/protected-tools.sh"
+prepare_slim_provisioning
+ensure_slim_protected_directory /opt/hostedtoolcache
+AGENT_TOOLSDIRECTORY=/opt/runner-toolcache
+if [[ ! -e "$AGENT_TOOLSDIRECTORY" && ! -L "$AGENT_TOOLSDIRECTORY" ]]; then
+    /usr/bin/install -d -o root -g root -m 1777 -- "$AGENT_TOOLSDIRECTORY"
+fi
+[[ -d "$AGENT_TOOLSDIRECTORY" && ! -L "$AGENT_TOOLSDIRECTORY" &&
+   "$(/usr/bin/stat -c '%u:%a' -- "$AGENT_TOOLSDIRECTORY")" == 0:1777 ]] || {
+    echo "Unsafe runner tool cache: $AGENT_TOOLSDIRECTORY" >&2; exit 1;
+}
 set_etc_environment_variable "AGENT_TOOLSDIRECTORY" "${AGENT_TOOLSDIRECTORY}"
 set_etc_environment_variable "RUNNER_TOOL_CACHE" "${AGENT_TOOLSDIRECTORY}"
-chmod -R 777 $AGENT_TOOLSDIRECTORY
+case ":$(get_etc_environment_variable PATH):" in
+    *:/opt/runner-provisioning/bin:*) ;;
+    *) prepend_etc_environment_path /opt/runner-provisioning/bin ;;
+esac
 
 # https://www.elastic.co/guide/en/elasticsearch/reference/current/vm-max-map-count.html
 # https://www.suse.com/support/kb/doc/?id=000016692

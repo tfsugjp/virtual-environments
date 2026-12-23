@@ -6,10 +6,32 @@
 
 source ~/utils/utils.sh
 
+# Remove wildcard trust from the selected Git configuration and verify the result.
+remove_git_safe_wildcard() {
+    local scope=$1 status
+    shift
+    if "$@" config "$scope" --includes --get-all safe.directory '^([*]|.*/[*])$' >/dev/null; then
+        "$@" config "$scope" --unset-all safe.directory '^([*]|.*/[*])$' || return 1
+    else
+        status=$?
+        (( status == 1 )) || return "$status"
+    fi
+    if "$@" config "$scope" --includes --get-all safe.directory '^([*]|.*/[*])$' >/dev/null; then
+        echo "An unsafe Git wildcard remains in $scope configuration" >&2
+        return 1
+    else
+        status=$?
+        (( status == 1 )) || return "$status"
+    fi
+}
+
 echo "Installing Git..."
 brew_smart_install "git"
 
-git config --global --add safe.directory "*"
+# Check the system configuration for both the system and Homebrew Git.
+remove_git_safe_wildcard --system sudo /usr/bin/git
+remove_git_safe_wildcard --system "$(command -v git)"
+remove_git_safe_wildcard --global "$(command -v git)"
 
 echo "Installing Git LFS"
 if is_Arm64; then
