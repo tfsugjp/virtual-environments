@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -301,6 +302,95 @@ class AzureSecretConfigurationTests(unittest.TestCase):
                 self.assertIn('"private"', source)
                 self.assertIn('"public"', source)
                 self.assertIn(port, source)
+
+
+class RealPackerNetworkValidationTests(unittest.TestCase):
+    def test_network_access_validation_in_packer(self):
+        packer = shutil.which("packer")
+        if not packer:
+            if os.environ.get("CI"):
+                self.fail("Packer is required in CI")
+            self.skipTest("Packer is not installed")
+
+        private = {
+            "mode": "private",
+            "virtual_network_name": "test-vnet",
+            "virtual_network_resource_group_name": "test-group",
+            "virtual_network_subnet_name": "test-subnet",
+            "allowed_cidrs": [],
+            "allowed_ports": [],
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / "fixture"
+            fixture.mkdir()
+            plugins = root / "plugins"
+            plugins.mkdir()
+            # The built-in null builder is only validated, never built or connected.
+            (fixture / "fixture.pkr.hcl").write_text(
+                'source "null" "fixture" {\n  communicator = "none"\n}\n'
+                'build {\n  sources = ["source.null.fixture"]\n}\n',
+                encoding="utf-8",
+            )
+            environment = {
+                key: value for key, value in os.environ.items()
+                if not key.upper().startswith(("PKR_VAR_", "PACKER_", "VNET_", "HCP_"))
+            }
+            environment.update(PACKER_PLUGIN_PATH=str(plugins), HCP_PACKER_REGISTRY="OFF")
+            variables_file = root / "network.pkrvars.json"
+            for platform, port in (("ubuntu", 22), ("windows", 5986)):
+                definition = (
+                    ROOT / "images" / platform / "templates" / f"variable.{platform}.pkr.hcl"
+                ).read_text(encoding="utf-8")
+                match = re.search(r'(?ms)^variable\s+"network_access"\s*\{.*?^\}', definition)
+                self.assertIsNotNone(match, f"{platform} network_access variable is missing")
+                variable_block = match.group()
+                messages = re.findall(r'error_message\s*=\s*"([^"]+)"', variable_block)
+                self.assertTrue(messages, "Expected network validation rules")
+                (fixture / "variables.pkr.hcl").write_text(variable_block + "\n", encoding="utf-8")
+                public = {
+                    "mode": "public",
+                    "virtual_network_name": "",
+                    "virtual_network_resource_group_name": "",
+                    "virtual_network_subnet_name": "",
+                    "allowed_cidrs": ["192.0.2.0/24", "2001:db8::/32"],
+                    "allowed_ports": [port],
+                }
+                cases = [
+                    ("private", private, True),
+                    ("public", public, True),
+                    ("ipv4 /0", {**public, "allowed_cidrs": ["0.0.0.0/0"]}, False),
+                    ("ipv6 /0", {**public, "allowed_cidrs": ["::/0"]}, False),
+                    ("ipv4 2x/1", {**public, "allowed_cidrs": ["0.0.0.0/1", "128.0.0.0/1"]}, False),
+                    ("ipv6 2x/1", {**public, "allowed_cidrs": ["::/1", "8000::/1"]}, False),
+                    ("wrong port", {**public, "allowed_ports": [443]}, False),
+                    ("missing CIDRs", {**public, "allowed_cidrs": []}, False),
+                    ("unset", None, False),
+                    ("private defaults", "vnet-env", True),
+                ]
+                for name, access, expected in cases:
+                    with self.subTest(platform=platform, case=name):
+                        command = [packer, "validate"]
+                        case_environment = environment.copy()
+                        if access == "vnet-env":
+                            case_environment.update(
+                                VNET_NAME="test-vnet", VNET_RESOURCE_GROUP="test-group",
+                                VNET_SUBNET="test-subnet",
+                            )
+                        elif access is not None:
+                            variables_file.write_text(json.dumps({"network_access": access}), encoding="utf-8")
+                            command.append(f"-var-file={variables_file}")
+                        command.append(str(fixture))
+                        result = subprocess.run(
+                            command, cwd=root, env=case_environment, capture_output=True,
+                            text=True, encoding="utf-8", errors="replace", timeout=60,
+                        )
+                        output = result.stdout + result.stderr
+                        if expected:
+                            self.assertEqual(0, result.returncode, output)
+                        else:
+                            self.assertNotEqual(0, result.returncode, output)
+                            self.assertTrue(any(message in output for message in messages), output)
 
 
 @unittest.skipUnless(POWERSHELL, "PowerShell is required for mocked helper tests")

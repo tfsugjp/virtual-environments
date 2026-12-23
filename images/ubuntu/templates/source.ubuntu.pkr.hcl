@@ -4,8 +4,6 @@ source "azure-arm" "image" {
   client_jwt         = var.client_jwt
   client_secret      = var.client_secret
   object_id          = var.object_id
-  oidc_request_token = var.oidc_request_token
-  oidc_request_url   = var.oidc_request_url
   subscription_id    = var.subscription_id
   tenant_id          = var.tenant_id
   use_azure_cli_auth = var.use_azure_cli_auth

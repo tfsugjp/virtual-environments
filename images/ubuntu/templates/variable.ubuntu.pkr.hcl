@@ -1,3 +1,16 @@
+packer {
+  required_plugins {
+    azure = {
+      source  = "github.com/hashicorp/azure"
+      version = "= 2.6.5"
+    }
+    amazon = {
+      source  = "github.com/hashicorp/amazon"
+      version = "= 1.8.2"
+    }
+  }
+}
+
 // Authentication related variables
 variable "client_cert_path" {
   type    = string
@@ -20,16 +33,6 @@ variable "client_secret" {
 variable "object_id" {
   type    = string
   default = "${env("ARM_OBJECT_ID")}"
-}
-variable "oidc_request_token" {
-  type      = string
-  default   = ""
-  sensitive = true
-}
-variable "oidc_request_url" {
-  type      = string
-  default   = ""
-  sensitive = true
 }
 variable "subscription_id" {
   type    = string
@@ -77,10 +80,10 @@ variable "network_access" {
     condition = try(
       length(var.network_access.allowed_cidrs) <= 999 &&
       sum(concat([0], [for cidr in var.network_access.allowed_cidrs :
-        pow(2, 32 - tonumber(split("/", cidr)[1])) if !can(regex(":", cidr))
+        pow(2, 32 - split("/", cidr)[1]) if !can(regex(":", cidr))
       ])) < pow(2, 32) &&
       sum(concat([0], [for cidr in var.network_access.allowed_cidrs :
-        pow(2, 128 - tonumber(split("/", cidr)[1])) if can(regex(":", cidr))
+        pow(2, 128 - split("/", cidr)[1]) if can(regex(":", cidr))
       ])) < pow(2, 128),
       false
     )

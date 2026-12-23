@@ -1,6 +1,7 @@
 import-module az.Resources
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'AzureNetworkRestrictions.ps1')
+. (Join-Path $PSScriptRoot 'PackerPrerequisites.ps1')
 
 enum ImageType {
     Windows2022         = 1
@@ -79,24 +80,30 @@ function Get-GitHubActionsOidcIdToken {
         [Parameter(Mandatory = $True)]
         [string] $RequestUrl,
         [Parameter(Mandatory = $True)]
-        [string] $RequestToken,
-        [Parameter(Mandatory = $False)]
-        [string] $Audience = 'api://AzureADTokenExchange'
+        [string] $RequestToken
     )
 
+    $uri = $null
+    if (-not [Uri]::TryCreate($RequestUrl, [UriKind]::Absolute, [ref] $uri) -or
+        $uri.Scheme -ne 'https' -or -not $uri.IsDefaultPort -or $uri.UserInfo -or $uri.Fragment -or
+        $uri.DnsSafeHost -notmatch '^([a-z0-9-]+[.])*actions[.]githubusercontent[.]com$' -or
+        $uri.Query -match '(^|[?&])audience=') {
+        throw 'The GitHub Actions OIDC request endpoint is invalid.'
+    }
+    $Audience = 'api://AzureADTokenExchange'
     $separator = if ($RequestUrl -match '\?') { '&' } else { '?' }
     $urlWithAudience = "${RequestUrl}${separator}audience=$([System.Uri]::EscapeDataString($Audience))"
     $headers = @{ Authorization = "Bearer $RequestToken" }
 
     try {
-        $response = Invoke-RestMethod -Method Get -Uri $urlWithAudience -Headers $headers
+        $response = Invoke-RestMethod -Method Get -Uri $urlWithAudience -Headers $headers -MaximumRedirection 0 -ErrorAction Stop -Verbose:$false -Debug:$false
     }
     catch {
         throw "Failed to request GitHub Actions OIDC ID token. Ensure workflow permissions include 'id-token: write'."
     }
 
-    if ([string]::IsNullOrEmpty($response.value)) {
-        throw "GitHub Actions OIDC token response did not contain a 'value' field."
+    if ($response.value -isnot [string] -or $response.value -notmatch '^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$') {
+        throw 'GitHub Actions did not return a valid OIDC ID token.'
     }
 
     return $response.value
@@ -201,7 +208,7 @@ Function GenerateResourcesAndImage {
         .PARAMETER Tags
             Tags to be applied to the Azure resources created.
         .PARAMETER PluginVersion
-            Specify the version of the packer Azure plugin to use. The default is "2.2.1".
+            Specify the version of the packer Azure plugin to use. The default is "2.6.5".
         .PARAMETER AmazonPluginVersion
             Specify the version of the Packer Amazon plugin required by Ubuntu templates. The default is "1.8.2".
         .EXAMPLE
@@ -237,7 +244,7 @@ Function GenerateResourcesAndImage {
         [ValidateNotNullOrEmpty()]
         [string] $OidcRequestUrl,
         [Parameter(Mandatory = $False)]
-        [string] $PluginVersion = "2.2.1",
+        [string] $PluginVersion = "2.6.5",
         [Parameter(Mandatory = $False)]
         [switch] $RestrictToAgentIpAddress,
         [Parameter(Mandatory = $False)]
@@ -297,26 +304,13 @@ Function GenerateResourcesAndImage {
     $InstallPassword = [System.GUID]::NewGuid().ToString('N').ToUpperInvariant() +
         [System.GUID]::NewGuid().ToString('N').ToLowerInvariant() + 'Aa1'
 
-    Write-Host "Downloading packer plugins..."
-    & $PackerBinary plugins install github.com/hashicorp/azure $PluginVersion
-
-    if ($LastExitCode -ne 0) {
-        throw "Packer plugins download failed."
-    }
-
-    if ($PackerTemplate.ImageOS -like "ubuntu*") {
-        # Packer decodes all sources in the template directory, including unselected AWS sources.
-        & $PackerBinary plugins install github.com/hashicorp/amazon $AmazonPluginVersion
-
-        if ($LastExitCode -ne 0) {
-            throw "Packer Amazon plugin download failed."
-        }
-    }
+    Write-Host "Initializing Packer plugins..."
+    Initialize-PackerTemplate -PackerPath $PackerBinary.Source -TemplatePath $PackerTemplate.Path `
+        -AzurePluginVersion $PluginVersion -AmazonPluginVersion $AmazonPluginVersion
 
     $protectedVariables = @{
-        client_secret = if ($UseOidc) { '' } else { 'fake' }
-        oidc_request_token = 'fake'
-        oidc_request_url = 'fake'
+        client_secret = 'fake'
+        client_jwt = ''
         install_password = $InstallPassword
         network_access = $networkAccessJson
     }
@@ -442,11 +436,17 @@ Function GenerateResourcesAndImage {
         Write-Debug "Tenant id: $TenantId."
 
         $protectedVariables.client_secret = $ServicePrincipalPassword
-        $protectedVariables.oidc_request_token = if ($UseOidc) { $OidcRequestToken } else { '' }
-        $protectedVariables.oidc_request_url = if ($UseOidc) { $OidcRequestUrl } else { '' }
-        Invoke-PackerWithProtectedVariables -PackerPath $PackerBinary.Source `
-            -Arguments (@('build', "-on-error=$OnError", "-var=client_id=$ServicePrincipalAppId", "-var=tenant_id=$TenantId") + $commonPackerArguments) `
-            -Variables $protectedVariables
+        if ($UseOidc) {
+            # Request a fresh assertion immediately before Packer starts.
+            $protectedVariables.client_jwt = Get-GitHubActionsOidcIdToken -RequestUrl $OidcRequestUrl -RequestToken $OidcRequestToken
+        }
+        try {
+            Invoke-PackerWithProtectedVariables -PackerPath $PackerBinary.Source `
+                -Arguments (@('build', "-on-error=$OnError", "-var=client_id=$ServicePrincipalAppId", "-var=tenant_id=$TenantId") + $commonPackerArguments) `
+                -Variables $protectedVariables
+        } finally {
+            $protectedVariables.client_jwt = ''
+        }
     } catch {
         throw
     } finally {

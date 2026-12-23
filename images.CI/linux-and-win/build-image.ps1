@@ -11,7 +11,7 @@ param(
     [String] [Parameter (Mandatory=$true)] $TenantId,
     [String] [Parameter (Mandatory=$true)] $ImageOS, # e.g. "ubuntu22", "ubuntu24" or "win22", "win25"
     [String] [Parameter (Mandatory=$false)] $UseAzureCliAuth = "false",
-    [String] [Parameter (Mandatory=$false)] $PluginVersion = "2.3.3",
+    [String] [Parameter (Mandatory=$false)] $PluginVersion = "2.6.5",
     [String] [Parameter (Mandatory=$false)] $VirtualNetworkName,
     [String] [Parameter (Mandatory=$false)] $VirtualNetworkRG,
     [String] [Parameter (Mandatory=$false)] $VirtualNetworkSubnet,
@@ -29,6 +29,7 @@ if (-not (Test-Path $TemplatePath))
 
 $buildName = $($BuildTemplateName).Split(".")[1]
 . (Join-Path $PSScriptRoot '../../helpers/AzureNetworkRestrictions.ps1')
+. (Join-Path $PSScriptRoot '../../helpers/PackerPrerequisites.ps1')
 if (-not [string]::IsNullOrWhiteSpace($AllowedInboundIpAddresses) -and $AllowedInboundIpAddresses.Trim() -ne '[]') {
     throw 'AllowedInboundIpAddresses is no longer supported. Specify NetworkAccess explicitly for public builds.'
 }
@@ -65,24 +66,10 @@ $SensitiveData = @(
 
 $azure_tags = $Tags | ConvertTo-Json -Compress
 
-Write-Host "Show Packer Version"
-packer --version
-
-Write-Host "Download packer plugins"
-packer plugins install github.com/hashicorp/azure $pluginVersion
-
-if ($LASTEXITCODE -ne 0) {
-    throw "Packer Azure plugin download failed."
-}
-
-if ($ImageOS -like "ubuntu*") {
-    # Packer decodes all sources in the template directory, including unselected AWS sources.
-    packer plugins install github.com/hashicorp/amazon $AmazonPluginVersion
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Packer Amazon plugin download failed."
-    }
-}
+Write-Host "Initializing Packer plugins"
+$packer = Get-Command packer -ErrorAction Stop
+Initialize-PackerTemplate -PackerPath $packer.Source -TemplatePath $TemplatePath `
+    -AzurePluginVersion $PluginVersion -AmazonPluginVersion $AmazonPluginVersion
 
 Write-Host "Validate packer template"
 packer validate -syntax-only -only "$buildName.*" $TemplatePath
@@ -91,11 +78,19 @@ Write-Host "Build $buildName VM"
 if ($ImageOS -like 'win*' -and [string]::IsNullOrWhiteSpace($env:AZURE_WINRM_PREFLIGHT_FILE)) {
     throw 'Windows builds require AZURE_WINRM_PREFLIGHT_FILE from Invoke-AzureWinRMPreflight.ps1.'
 }
-$previousClientSecret = [Environment]::GetEnvironmentVariable('PKR_VAR_client_secret', 'Process')
+$credentialNames = @('PKR_VAR_client_secret', 'PKR_VAR_client_jwt', 'ARM_CLIENT_SECRET', 'ARM_CLIENT_CERT_PATH',
+    'ARM_CLIENT_JWT', 'ARM_OBJECT_ID', 'PACKER_LOG', 'PACKER_LOG_PATH')
+$previousCredentials = @{}
+foreach ($name in $credentialNames) {
+    $previousCredentials[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
 $previousInstallPassword = [Environment]::GetEnvironmentVariable('PKR_VAR_install_password', 'Process')
 $previousNetworkAccess = [Environment]::GetEnvironmentVariable('PKR_VAR_network_access', 'Process')
 try {
-    [Environment]::SetEnvironmentVariable('PKR_VAR_client_secret', $ClientSecret, 'Process')
+    foreach ($name in $credentialNames) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+    if (-not [bool]::Parse($UseAzureCliAuth)) {
+        [Environment]::SetEnvironmentVariable('PKR_VAR_client_secret', $ClientSecret, 'Process')
+    }
     [Environment]::SetEnvironmentVariable('PKR_VAR_install_password', $InstallPassword, 'Process')
     [Environment]::SetEnvironmentVariable('PKR_VAR_network_access', $networkJson, 'Process')
 packer build    -only "$buildName.*" `
@@ -119,7 +114,9 @@ packer build    -only "$buildName.*" `
         }
     $buildExitCode = $LASTEXITCODE
 } finally {
-    [Environment]::SetEnvironmentVariable('PKR_VAR_client_secret', $previousClientSecret, 'Process')
+    foreach ($name in $credentialNames) {
+        [Environment]::SetEnvironmentVariable($name, $previousCredentials[$name], 'Process')
+    }
     [Environment]::SetEnvironmentVariable('PKR_VAR_install_password', $previousInstallPassword, 'Process')
     [Environment]::SetEnvironmentVariable('PKR_VAR_network_access', $previousNetworkAccess, 'Process')
 }
